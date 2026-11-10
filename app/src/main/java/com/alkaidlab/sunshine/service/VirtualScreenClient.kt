@@ -3,8 +3,6 @@ package com.alkaidlab.sunshine.service
 import android.content.*
 import android.os.*
 import android.view.*
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeout
 import rikka.shizuku.Shizuku
 
 data class VirtualScreenState(val active: Boolean = false, val busy: Boolean = false, val displayId: Int = -1,
@@ -13,47 +11,69 @@ data class VirtualScreenState(val active: Boolean = false, val busy: Boolean = f
     val dexRequested: Boolean = false, val dexActive: Boolean = false, val detail: String = "", val systemDexMirror: Boolean = false,
     val mainPanelOff: Boolean = false, val desktopControls: Boolean = false, val retainedDisplayId: Int = -1)
 
+private class DisplayServiceRegistration(
+    private val callback: VerifiedServiceBinding.Callback<ISunshineDisplayController>
+) : ServiceConnection {
+    private var closed = false
+    private var death: Pair<IBinder, IBinder.DeathRecipient>? = null
+    override fun onServiceConnected(name: ComponentName, service: IBinder) {
+        try {
+            synchronized(this) {
+                if (closed || death != null) return
+                val recipient = IBinder.DeathRecipient { callback.disconnected() }
+                service.linkToDeath(recipient, 0)
+                death = service to recipient
+            }
+            callback.connected(ISunshineDisplayController.Stub.asInterface(service))
+        } catch (_: Exception) { callback.disconnected() }
+    }
+    override fun onServiceDisconnected(name: ComponentName) { callback.disconnected() }
+    @Synchronized fun close() {
+        closed = true
+        death?.let { (binder, recipient) -> runCatching { binder.unlinkToDeath(recipient, 0) } }
+        death = null
+    }
+}
+
 class VirtualScreenClient(private val context: Context, private val disconnected: () -> Unit) {
-    private var remote: ISunshineDisplayController? = null
-    private var waiting: CompletableDeferred<ISunshineDisplayController>? = null
     private val owner = Binder()
     private val installVersion = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
     private val args = Shizuku.UserServiceArgs(ComponentName(context.packageName, VirtualDisplayUserService::class.java.name))
         .daemon(false).processNameSuffix("virtualdisplay").tag("sunshine-virtualdisplay")
         .version((installVersion xor (installVersion ushr 32)).toInt())
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            val pending = waiting ?: return
-            if (!pending.isActive) return
-            val controller = ISunshineDisplayController.Stub.asInterface(service)
-            remote = controller
-            service.linkToDeath({ remote = null; disconnected() }, 0)
-            pending.complete(controller)
-        }
-        override fun onServiceDisconnected(name: ComponentName) { remote = null; disconnected() }
-    }
-    suspend fun connect(): ISunshineDisplayController {
-        remote?.takeIf { it.asBinder().isBinderAlive }?.let { return it }
-        check(PrivilegedShell.available()) { "创建虚拟屏需要 Shizuku 授权" }
-        ShizukuServiceBootstrap.prepare(context)
-        val promise = CompletableDeferred<ISunshineDisplayController>()
-        waiting = promise
-        Shizuku.bindUserService(args, connection)
-        return try {
-            val service = withTimeout(8000) { promise.await() }
+    private val binding = VerifiedServiceBinding(
+        object : VerifiedServiceBinding.Transport<ISunshineDisplayController> {
+            private val registrations = java.util.IdentityHashMap<VerifiedServiceBinding.Callback<ISunshineDisplayController>, DisplayServiceRegistration>()
+            override suspend fun prepare() {
+                check(PrivilegedShell.available()) { "创建虚拟屏需要 Shizuku 授权" }
+                ShizukuServiceBootstrap.prepare(context)
+            }
+            override fun bind(callback: VerifiedServiceBinding.Callback<ISunshineDisplayController>) {
+                val connection = DisplayServiceRegistration(callback)
+                synchronized(registrations) { registrations[callback] = connection }
+                Shizuku.bindUserService(args, connection)
+            }
+            override fun unbind(callback: VerifiedServiceBinding.Callback<ISunshineDisplayController>) {
+                val connection = synchronized(registrations) { registrations.remove(callback) } ?: return
+                connection.close()
+                Shizuku.unbindUserService(args, connection, true)
+            }
+        },
+        alive = { it.asBinder().isBinderAlive },
+        verify = { service ->
             check(org.json.JSONObject(service.snapshot()).optInt("protocol_version") == 11) { "显示服务版本过旧，请重新绑定" }
             service.attachOwner(owner)
-            service
-        } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+        },
+        onLost = disconnected
+    )
+    private val remote get() = binding.current
+    suspend fun connect(): ISunshineDisplayController {
+        return try {
+            binding.connect()
+        } catch (error: ServiceBindingTimeout) {
             ShizukuServiceBootstrap.invalidate()
-            try { Shizuku.unbindUserService(args, connection, true) } catch (_: Exception) {}
-            remote = null
             throw IllegalStateException("Shizuku 显示服务未能启动。请打开 Shizuku／Stellar 管理器，取消其休眠或后台限制，返回 Sunshine 后重试；应用授权无需重置。", error)
-        } catch (error: Exception) {
-            try { Shizuku.unbindUserService(args, connection, true) } catch (_: Exception) {}
-            remote = null
-            throw error
-        } finally { waiting = null }
+        }
     }
     suspend fun create(width: Int, height: Int, density: Int, surface: Surface, mode: String, fps: Int, systemDesktop: Boolean, highRefresh: Boolean): Int =
         connect().createDisplay(width, height, density, surface, mode, owner, fps, systemDesktop, highRefresh)
@@ -72,9 +92,9 @@ class VirtualScreenClient(private val context: Context, private val disconnected
     fun motion(event: MotionEvent): Boolean = remote?.injectMotion(event) == true
     fun key(code: Int, down: Boolean, modifiers: Int): Boolean = remote?.injectKey(code, down, modifiers) == true
     fun release() {
-        try { close() } catch (_: Exception) {}
-        try { remote?.destroy() } catch (_: Exception) {}
-        try { Shizuku.unbindUserService(args, connection, true) } catch (_: Exception) {}
-        remote = null
+        binding.close { service ->
+            try { service.closeDisplay() } catch (_: Exception) {}
+            try { service.destroy() } catch (_: Exception) {}
+        }
     }
 }
