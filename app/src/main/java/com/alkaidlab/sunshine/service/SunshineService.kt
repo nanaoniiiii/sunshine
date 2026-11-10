@@ -9,6 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -22,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
@@ -35,6 +42,11 @@ import java.net.NetworkInterface
 class SunshineService : Service() {
 
     companion object {
+        // Process-wide ordering also covers a new Service instance starting
+        // while the previous instance's mDNS goodbye/close is still pending.
+        private val discoveryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor {
+            Thread(it, "SunshineDiscovery")
+        }
         const val ACTION_START = "com.alkaidlab.sunshine.ACTION_START"
         const val ACTION_STOP = "com.alkaidlab.sunshine.ACTION_STOP"
         const val ACTION_EXIT_DESKTOP = "com.alkaidlab.sunshine.ACTION_EXIT_DESKTOP"
@@ -150,7 +162,21 @@ class SunshineService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var apiServer: SunshineApiServer? = null
-    private val jmDnsList = mutableListOf<JmDNS>()
+    private val discovery = DiscoveryRegistrations<JmDNS>({ it.close() }, {
+        SunshineLogManager.log("MDNS_ERR", "Discovery resource close failed: ${it.message}")
+    })
+    private val discoveryChanges = Channel<Unit>(Channel.CONFLATED)
+    private val networkRevision = java.util.concurrent.atomic.AtomicLong()
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var watchingNetworks = false
+    // Only touched by discoveryExecutor.
+    private var advertisedNetwork: NetworkSnapshot? = null
+    private var advertisedRevision = -1L
+    private val networkEvents = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { networkRevision.incrementAndGet(); discoveryChanges.trySend(Unit) }
+        override fun onLost(network: Network) { networkRevision.incrementAndGet(); discoveryChanges.trySend(Unit) }
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) { discoveryChanges.trySend(Unit) }
+    }
     private val streamingPower by lazy { StreamingPowerManager(this) }
     private val engineClient by lazy { SunshineEngineClient(this) }
     private val bootCapture by lazy { BootCaptureBootstrap(this, serviceScope) }
@@ -168,6 +194,22 @@ class SunshineService : Service() {
         SunshineRuntimeManager.getInstance().initialize(this)
         SunshineRuntimeManager.getInstance().engineClient = engineClient
         SunshineRuntimeManager.getInstance().captureRecovery = bootCapture
+        // Observe local-only Wi-Fi and VPN interfaces too. Discovery does not
+        // require internet validation and must not restart the streaming engine.
+        try {
+            val request = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            connectivity.registerNetworkCallback(request, networkEvents)
+            watchingNetworks = true
+        } catch (error: RuntimeException) {
+            SunshineLogManager.log("NETWORK_WARN", "Network monitoring unavailable: ${error.message}")
+        }
+        serviceScope.launch {
+            for (change in discoveryChanges) {
+                delay(350)
+                if (!isRunning) continue
+                discoveryExecutor.execute { refreshDiscovery() }
+            }
+        }
         val runtime = SunshineRuntimeManager.getInstance()
         serviceScope.launch(Dispatchers.Main.immediate) {
             combine(runtime.isStreaming, runtime.streamingSettings) { active, settings -> active to settings.wifiLowLatency }
@@ -262,7 +304,7 @@ class SunshineService : Service() {
                 // never gate engine startup or capture readiness.
                 ensureActive()
                 engineClient.start(serverName, certFile.absolutePath, keyFile.absolutePath, stateFile.absolutePath)
-                serviceScope.launch { registerMdns(serverName, net.lanIp, net.vpnIp, net.ipv6) }
+                discoveryChanges.trySend(Unit)
 
             } catch (e: Exception) {
                 SunshineLogManager.log("INIT_ERR", "Error initializing SunshineService: ${e.message}")
@@ -270,63 +312,34 @@ class SunshineService : Service() {
         }
     }
 
-    private fun registerMdns(serverName: String, ip4: String, vpnIp: String?, ip6: String?) {
-        try {
-            val inetAddress = InetAddress.getByName(ip4)
-            val jmdns = JmDNS.create(inetAddress)
-            val serviceInfo = ServiceInfo.create(
-                "_nvstream._tcp.local.",
-                serverName,
-                47989,
-                "Foundation-Sunshine on Android"
-            )
-            jmdns.registerService(serviceInfo)
-            rememberMdns(jmdns)
-            SunshineLogManager.log("MDNS", "Registered mDNS service _nvstream._tcp.local. on IPv4 $ip4:47989 as $serverName")
-        } catch (e: Exception) {
-            SunshineLogManager.log("MDNS_ERR", "IPv4 mDNS registration failed on $ip4: ${e.message}")
-        }
-
-        if (vpnIp != null && vpnIp != ip4) {
-            try {
-                val inetVpn = InetAddress.getByName(vpnIp)
-                val jmdnsVpn = JmDNS.create(inetVpn)
-                val serviceInfoVpn = ServiceInfo.create(
-                    "_nvstream._tcp.local.",
-                    "$serverName-VPN",
-                    47989,
-                    "Foundation-Sunshine on Android (VPN)"
-                )
-                jmdnsVpn.registerService(serviceInfoVpn)
-                rememberMdns(jmdnsVpn)
-                SunshineLogManager.log("MDNS", "Registered mDNS service on VPN $vpnIp:47989 as $serverName-VPN")
-            } catch (e: Exception) {
-                SunshineLogManager.log("MDNS_INFO", "VPN mDNS note: ${e.message}")
-            }
-        }
-
-        if (ip6 != null) {
-            try {
-                val inet6 = InetAddress.getByName(ip6)
-                val jmdns6 = JmDNS.create(inet6)
-                val serviceInfo6 = ServiceInfo.create(
-                    "_nvstream._tcp.local.",
-                    "$serverName-IPv6",
-                    47989,
-                    "Foundation-Sunshine on Android (IPv6)"
-                )
-                jmdns6.registerService(serviceInfo6)
-                rememberMdns(jmdns6)
-                SunshineLogManager.log("MDNS", "Registered mDNS service on IPv6 $ip6:47989 as $serverName-IPv6")
-            } catch (e: Exception) {
-                SunshineLogManager.log("MDNS_INFO", "IPv6 mDNS note: ${e.message}")
-            }
-        }
+    private fun refreshDiscovery() {
+        if (!serviceScope.isActive || !isRunning) return
+        val current = refreshNetworkAddresses()
+        val topology = networkRevision.get()
+        if (advertisedNetwork == current && advertisedRevision == topology) return
+        advertisedNetwork = current
+        advertisedRevision = topology
+        updateNotification(buildStatusString(current))
+        SunshineLogManager.log("NETWORK", "Host network refreshed: ${current.lanIp}, VPN=${current.vpnIp}, IPv6=${current.ipv6}")
+        val revision = discovery.begin() ?: return
+        registerMdns("Sunshine-${Build.MANUFACTURER}-${Build.MODEL}", current, revision)
     }
 
-    private fun rememberMdns(instance: JmDNS) {
-        synchronized(jmDnsList) {
-            if (serviceScope.isActive) jmDnsList.add(instance) else instance.close()
+    private fun registerMdns(serverName: String, network: NetworkSnapshot, revision: Long) {
+        val addresses = linkedMapOf(network.lanIp to serverName)
+        network.vpnIp?.takeIf { it != network.lanIp }?.let { addresses[it] = "$serverName-VPN" }
+        network.ipv6?.let { addresses[it] = "$serverName-IPv6" }
+        for ((address, name) in addresses) {
+            try {
+                val ip = InetAddress.getByName(address)
+                if (ip.isLoopbackAddress || ip.isAnyLocalAddress) continue
+                val registered = discovery.install(revision, { JmDNS.create(ip) }) {
+                    it.registerService(ServiceInfo.create("_nvstream._tcp.local.", name, 47989, "Sunshine on Android"))
+                }
+                if (registered) SunshineLogManager.log("MDNS", "Registered mDNS service on $address:47989 as $name")
+            } catch (error: Exception) {
+                SunshineLogManager.log("MDNS_ERR", "Registration failed on $address: ${error.message}")
+            }
         }
     }
 
@@ -384,19 +397,20 @@ class SunshineService : Service() {
         super.onDestroy()
         isRunning = false
         serviceScope.cancel()
+        discoveryChanges.close()
+        if (watchingNetworks) {
+            try { connectivity.unregisterNetworkCallback(networkEvents) } catch (_: RuntimeException) {}
+            watchingNetworks = false
+        }
+        // JmDNS.close() can wait seconds for goodbye traffic after Wi-Fi loss.
+        // Fence new resources now; drain on the same queue as registration.
+        discovery.close { cleanup -> discoveryExecutor.execute { cleanup() } }
         releaseStartupWake()
         com.alkaidlab.sunshine.controller.ControllerAdapter.stop()
         engineClient.stop()
         SunshineRuntimeManager.getInstance().engineClient = null
         SunshineRuntimeManager.getInstance().captureRecovery = null
         SunshineRuntimeManager.getInstance().releaseAll()
-
-        try {
-            synchronized(jmDnsList) {
-                jmDnsList.forEach { it.close() }
-                jmDnsList.clear()
-            }
-        } catch (_: Exception) {}
 
         try {
             apiServer?.stop()
