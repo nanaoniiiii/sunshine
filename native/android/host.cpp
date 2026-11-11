@@ -16,6 +16,9 @@
 #include <thread>
 #include <mutex>
 #include <openssl/pem.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 #include "uuid.h"
 
 namespace android_host {
@@ -231,15 +234,36 @@ namespace http {
 std::string unique_id;
 net::net_e origin_web_ui_allowed=net::net_e::LAN;
 int create_creds(const std::string& pkey,const std::string& cert) {
+    if(pkey.empty() || cert.empty() || pkey==cert)return -1;
     auto credentials=crypto::gen_creds("Sunshine Android",2048);
-    std::ofstream key(pkey),certificate(cert);
-    key<<credentials.pkey;certificate<<credentials.x509;
-    return key&&certificate?0:-1;
+    auto key=crypto::pkey(credentials.pkey);
+    auto certificate=crypto::x509(credentials.x509);
+    if(!key || !certificate || X509_check_private_key(certificate.get(),key.get())!=1)return -1;
+    auto write=[](const std::string& path,const std::string& pem)->bool {
+        const int fd=open(path.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if(fd<0)return false;
+        size_t offset=0;
+        while(offset<pem.size()) {
+            auto count=::write(fd,pem.data()+offset,pem.size()-offset);
+            if(count<0 && errno==EINTR)continue;
+            if(count<=0)break;
+            offset+=size_t(count);
+        }
+        bool ready=offset==pem.size() && fsync(fd)==0;
+        if(close(fd)!=0)ready=false;
+        if(!ready)unlink(path.c_str());
+        return ready;
+    };
+    if(!write(pkey,credentials.pkey))return -1;
+    if(!write(cert,credentials.x509)){unlink(pkey.c_str());return -1;}
+    return 0;
 }
 int init(){
-    if(!std::filesystem::exists(config::nvhttp.pkey)||!std::filesystem::exists(config::nvhttp.cert))
-        return create_creds(config::nvhttp.pkey,config::nvhttp.cert);
-    return 0;
+    // Identity publication belongs to the host service. Never rotate half a pair.
+    return std::filesystem::is_regular_file(config::nvhttp.pkey) &&
+        std::filesystem::is_regular_file(config::nvhttp.cert) &&
+        std::filesystem::file_size(config::nvhttp.pkey)>0 &&
+        std::filesystem::file_size(config::nvhttp.cert)>0 ? 0 : -1;
 }
 }
 namespace lifetime {
@@ -266,6 +290,10 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm,void*) {
 #define JNI_NAME(name) Java_com_alkaidlab_sunshine_engine_NativeServer_##name
 extern "C" JNIEXPORT void JNICALL JNI_NAME(setCertPath)(JNIEnv* e,jclass,jstring p){config::nvhttp.cert=android_host::string(e,p);}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(setPkeyPath)(JNIEnv* e,jclass,jstring p){config::nvhttp.pkey=android_host::string(e,p);}
+extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(generateHostCredentials)(JNIEnv* e,jclass,jstring cert,jstring key){
+    try {return http::create_creds(android_host::string(e,key),android_host::string(e,cert))==0;}
+    catch(const std::exception&){return false;}
+}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(setFileStatePath)(JNIEnv* e,jclass,jstring p){
     config::nvhttp.file_state=android_host::string(e,p);
     android_host::files_path=std::filesystem::path(config::nvhttp.file_state).parent_path().string();

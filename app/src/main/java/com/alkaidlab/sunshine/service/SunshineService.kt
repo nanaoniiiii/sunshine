@@ -23,6 +23,7 @@ import com.alkaidlab.sunshine.R
 import com.alkaidlab.sunshine.api.SunshineApiServer
 import com.alkaidlab.sunshine.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -35,7 +36,6 @@ import kotlinx.coroutines.flow.combine
 import javax.jmdns.JmDNS
 import javax.jmdns.ServiceInfo
 import java.io.File
-import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.NetworkInterface
 
@@ -287,12 +287,12 @@ class SunshineService : Service() {
 
         serviceScope.launch {
             try {
-                // 1. Copy CA certificates from assets to filesDir
-                val certFile = copyAssetToFile("cacert.pem", "cacert.pem")
-                val keyFile = copyAssetToFile("cakey.pem", "cakey.pem")
+                // Prepare identity before the API creates its initial pairing state.
+                val identity = HostIdentityFiles.prepare(filesDir)
                 val stateFile = File(filesDir, "sunshine_state.json")
 
                 // 2. Start Embedded REST API Server on port 47990
+                ensureActive()
                 val generation = management.begin() ?: return@launch
                 if (!management.install(generation, { SunshineApiServer(this@SunshineService, 47990) }, { it.start() })) return@launch
                 SunshineLogManager.log("HTTP_SERVER", "Local management API listening on http://127.0.0.1:47990")
@@ -303,11 +303,14 @@ class SunshineService : Service() {
                 // Discovery may wait on multicast for seconds at boot. It must
                 // never gate engine startup or capture readiness.
                 ensureActive()
-                engineClient.start(serverName, certFile.absolutePath, keyFile.absolutePath, stateFile.absolutePath)
+                engineClient.start(serverName, identity.certificate.absolutePath, identity.privateKey.absolutePath, stateFile.absolutePath)
                 discoveryChanges.trySend(Unit)
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SunshineLogManager.log("INIT_ERR", "Error initializing SunshineService: ${e.message}")
+                if (serviceScope.isActive) stopSelf()
             }
         }
     }
@@ -341,18 +344,6 @@ class SunshineService : Service() {
                 SunshineLogManager.log("MDNS_ERR", "Registration failed on $address: ${error.message}")
             }
         }
-    }
-
-    private fun copyAssetToFile(assetName: String, fileName: String): File {
-        val dest = File(filesDir, fileName)
-        if (!dest.exists()) {
-            assets.open(assetName).use { input ->
-                FileOutputStream(dest).use { output ->
-                    input.copyTo(output)
-                }
-            }
-        }
-        return dest
     }
 
     private fun createNotificationChannel() {

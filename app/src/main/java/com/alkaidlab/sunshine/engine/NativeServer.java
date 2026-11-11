@@ -18,6 +18,7 @@ public final class NativeServer {
     public static native void setCertPath(String path);
     public static native void setFileStatePath(String path);
     public static native void setPkeyPath(String path);
+    public static native boolean generateHostCredentials(String certificatePath, String privateKeyPath);
     public static native void setSunshineName(String name);
     public static native void start();
     public static native void startAudioRecording(Object source, int samplesPerPacket);

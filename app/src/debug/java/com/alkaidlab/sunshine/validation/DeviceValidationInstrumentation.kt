@@ -19,6 +19,7 @@ import com.alkaidlab.sunshine.service.PrivilegedShell
 import com.alkaidlab.sunshine.service.VirtualScreenClient
 import com.alkaidlab.sunshine.BuildConfig
 import com.alkaidlab.sunshine.api.SunshineApiClient
+import com.alkaidlab.sunshine.service.HostIdentityFiles
 import com.alkaidlab.sunshine.service.SunshineService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -27,6 +28,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.json.JSONArray
+import java.nio.file.Files
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Explicit opt-in hardware validation; never creates an audio or Moonlight session. */
@@ -66,8 +75,12 @@ class DeviceValidationInstrumentation : Instrumentation() {
                 sendStatus(1, Bundle().apply { putString("previousExits", exits.toString()) })
             }
             runBlocking {
-                if (options.getString("operation") == "management") validateManagement(report)
-                else validateDisplay(report)
+                when (val operation = options.getString("operation", "display")) {
+                    "identity" -> validateHostIdentity(report)
+                    "management" -> validateManagement(report)
+                    "display" -> validateDisplay(report)
+                    else -> error("Unknown validation operation: $operation")
+                }
             }
             report.put("passed", true)
             result.putString("metrics", report.toString())
@@ -78,6 +91,43 @@ class DeviceValidationInstrumentation : Instrumentation() {
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_CANCELED, result)
         } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    private fun validateHostIdentity(report: JSONObject) {
+        stage("generate-isolated-host-identities")
+        val root = Files.createTempDirectory(targetContext.cacheDir.toPath(), "identity-validation-").toFile()
+        try {
+            val factory = CertificateFactory.getInstance("X.509")
+            val identities = (1..2).map { number ->
+                val directory = java.io.File(root, "host-$number").apply { check(mkdir()) }
+                val identity = HostIdentityFiles.prepare(directory)
+                check(HostIdentityFiles.prepare(directory) { _, _ -> error("Unexpected identity rotation") } == identity)
+                val certificate = identity.certificate.inputStream().use { factory.generateCertificate(it) as X509Certificate }
+                certificate.verify(certificate.publicKey)
+                val pem = identity.privateKey.readText()
+                    .removePrefix("-----BEGIN PRIVATE KEY-----")
+                    .trim().removeSuffix("-----END PRIVATE KEY-----")
+                val key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(Base64.getMimeDecoder().decode(pem)))
+                val message = "Sunshine host identity validation".toByteArray()
+                val signature = Signature.getInstance("SHA256withRSA")
+                signature.initSign(key)
+                signature.update(message)
+                val signed = signature.sign()
+                signature.initVerify(certificate)
+                signature.update(message)
+                check(signature.verify(signed)) { "Certificate and private key do not match" }
+                certificate
+            }
+            check(!identities[0].publicKey.encoded.contentEquals(identities[1].publicKey.encoded)) { "New hosts share a key" }
+            val fingerprints = identities.map {
+                MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { byte -> "%02x".format(byte) }
+            }
+            check(fingerprints.distinct().size == 2) { "New hosts share a certificate" }
+            report.put("distinctPublicIdentities", true).put("matchedKeyPairs", identities.size)
+            report.put("certificateSha256", JSONArray(fingerprints))
+        } finally {
+            check(root.deleteRecursively()) { "Could not remove validation credentials" }
+        }
     }
 
     private suspend fun validateManagement(report: JSONObject) {
