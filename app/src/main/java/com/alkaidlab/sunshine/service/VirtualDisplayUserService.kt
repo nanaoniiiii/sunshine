@@ -56,6 +56,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
     private var refreshRateRequestSupported = false
     private var dexRequested = false
     private var dexActive = false
+    private var displayOptions: VirtualDisplayOptions.Selection? = null
     private val details = mutableListOf<String>()
 
     @Synchronized override fun attachOwner(owner: IBinder) {
@@ -137,13 +138,14 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
                     }
                 }
             }
-            var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-            // System-defined flags are reflected, so older releases omit unsupported fields.
-            for (name in listOf("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH", "VIRTUAL_DISPLAY_FLAG_TRUSTED", "VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP", "VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED", "VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL")) {
-                flags = flags or flag(name)
-            }
-            if (mode == "desktop") flags = flags or flag("VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS")
-            display = createSurfaceDisplay(width, height, density, surface, flags)
+            val options = VirtualDisplayOptions.select(
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
+                Build.VERSION.SDK_INT, ::flag,
+                { Process.myUid() == 0 || shell.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+            )
+            displayOptions = options
+            if (!options.trusted) details.add("当前系统已使用兼容虚拟屏模式")
+            display = createSurfaceDisplay(width, height, density, surface, options.flags)
                 ?: error("系统未创建虚拟屏")
             attachOwner(owner)
             wake = (shell.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(
@@ -162,8 +164,8 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
                 details.add("此系统未提供虚拟屏刷新率请求接口，保留系统显示模式")
             return id
         } catch (e: Throwable) {
-            closeDisplay()
-            throw IllegalStateException((e.cause ?: e).message ?: "虚拟屏创建失败", e)
+            try { closeDisplay() } catch (cleanup: Exception) { e.addSuppressed(cleanup) }
+            throw IllegalStateException(DisplayFailureMessage.from(e), e)
         }
     }
 
@@ -594,6 +596,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
             } catch (e: Exception) { restoreError = e }
         }
         dexActive = false
+        displayOptions = null
         launcher = ""
         details.clear()
         dexRouteDetail = ""
@@ -632,6 +635,9 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         nativeDisplay?.getRealMetrics(nativeMetrics)
         return JSONObject().put("display_id", inputDisplayId() ?: -1)
         .put("protocol_version", 11).put("build_code", com.alkaidlab.sunshine.BuildConfig.VERSION_CODE)
+        .put("service_uid", Process.myUid()).put("service_pid", Process.myPid())
+        .put("virtual_display_flags", displayOptions?.flags ?: 0)
+        .put("trusted_virtual_display_requested", displayOptions?.trusted ?: false)
         .put("local_dex_pending", (localDex != null || standaloneDex != null) && nativeDexMirror == null)
         .put("local_dex_ready", (localDex != null || standaloneDex != null) && nativeDisplay != null)
         .put("dex_route_detail", dexRouteDetail).put("desktop_controls", false)
