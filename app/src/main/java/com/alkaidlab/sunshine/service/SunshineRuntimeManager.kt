@@ -173,7 +173,8 @@ class SunshineRuntimeManager private constructor() {
         } catch (e: Exception) {
             try {
                 display.resize(oldWidth, oldHeight, context?.resources?.displayMetrics?.densityDpi ?: 300)
-                display.surface = frameDispatcher.resizeCaptureSync(oldWidth, oldHeight)
+                display.surface = frameDispatcher.captureSurfaceForSize(oldWidth, oldHeight)
+                    ?: frameDispatcher.resizeCaptureSync(oldWidth, oldHeight)
             } catch (_: Exception) {}
             SunshineLogManager.log("VD_ERR", "Capture resize failed: ${e.message}")
             return false

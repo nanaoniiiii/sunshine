@@ -47,15 +47,15 @@ class SunshineFrameDispatcher {
     private var eglContext: EGLContext? = null
     private var dummySurface: EGLSurface? = null
 
-    private var textureId: Int = 0
     private var programId: Int = 0
     private var aPositionHandle: Int = 0
     private var aTexCoordHandle: Int = 0
     private var uTextureMatrixHandle: Int = 0
     private var uSamplerHandle: Int = 0
 
-    private var surfaceTexture: SurfaceTexture? = null
-    private var inputSurface: Surface? = null
+    private class CaptureInput(val texture: Int, val source: SurfaceTexture, val surface: Surface,
+                               val width: Int, val height: Int)
+    @Volatile private var captureInput: CaptureInput? = null
 
     private val clientTargets = CopyOnWriteArrayList<ClientTarget>()
     private val texMatrix = FloatArray(16)
@@ -253,7 +253,7 @@ class SunshineFrameDispatcher {
     private val latchFrameRunnable = Runnable {
         if (!isRunning || !pendingTexture) return@Runnable
         pendingTexture = false
-        val st = surfaceTexture ?: return@Runnable
+        val st = captureInput?.source ?: return@Runnable
         try {
             restoreDummySurface()
             st.updateTexImage() // SurfaceTexture acquires the newest queued buffer.
@@ -358,7 +358,7 @@ class SunshineFrameDispatcher {
     @Synchronized
     fun start(width: Int, height: Int): Surface {
         if (!isRunning && glThread != null) throw IllegalStateException("Previous GL dispatcher is still stopping")
-        if (isRunning && inputSurface != null) return inputSurface!!
+        if (isRunning) captureInput?.let { return it.surface }
         sourceWidth = if (width > 0) width else 1920
         sourceHeight = if (height > 0) height else 1080
 
@@ -375,7 +375,7 @@ class SunshineFrameDispatcher {
             try {
                 initEgl()
                 initGl()
-                initSurfaceTexture(sourceWidth, sourceHeight)
+                captureInput = createCaptureInput(sourceWidth, sourceHeight, handler)
                 isRunning = true
                 hasDrawnAnyTexture = false
                 textureVersion = 0
@@ -410,42 +410,52 @@ class SunshineFrameDispatcher {
             throw IllegalStateException("GL dispatcher initialization timed out")
         }
         initError?.let { stop(); throw RuntimeException("Failed to initialize SunshineFrameDispatcher", it) }
-        return inputSurface ?: throw IllegalStateException("Input surface is null")
+        return captureInput?.surface ?: throw IllegalStateException("Input surface is null")
     }
 
     /** Resize the producer without recreating MediaProjection or any encoder surfaces. */
     fun resizeCaptureSync(width: Int, height: Int): Surface? {
         val handler = glHandler ?: return null
-        val latch = CountDownLatch(1)
-        var resizedSurface: Surface? = null
+        if (width <= 0 || height <= 0) return null
+        val request = CaptureResizeRequest<Surface>()
         val resize = Runnable {
+            var pendingInput: CaptureInput? = null
             try {
-                if (isRunning && width > 0 && height > 0) {
-                    // Some OEM producers keep the old buffer geometry after VD.resize().
-                    // The caller detaches the producer first; encoder targets stay alive.
-                    handler.removeCallbacks(framePumpRunnable)
-                    handler.removeCallbacks(latchFrameRunnable)
-                    wakeupPlan.consumed()
-                    pendingTexture = false
-                    hasDrawnAnyTexture = false
-                    inputSurface?.release()
-                    surfaceTexture?.release()
-                    sourceWidth = width
-                    sourceHeight = height
-                    initSurfaceTexture(width, height)
-                    resizedSurface = inputSurface
+                if (!request.pending || !isRunning || glHandler !== handler) return@Runnable
+                val previous = captureInput ?: return@Runnable
+                // Use a separate texture while preparing so an expired request
+                // can discard its input without touching the running producer.
+                val replacement = createCaptureInput(width, height, handler)
+                pendingInput = replacement
+                if (isRunning && request.publish(replacement.surface) {
+                        handler.removeCallbacks(framePumpRunnable)
+                        handler.removeCallbacks(latchFrameRunnable)
+                        wakeupPlan.consumed()
+                        pendingTexture = false
+                        hasDrawnAnyTexture = false
+                        captureInput = replacement
+                        sourceWidth = width
+                        sourceHeight = height
+                    }) {
+                    pendingInput = null
+                    releaseCaptureInput(previous)
                 }
             } catch (t: Throwable) {
                 SunshineLogManager.log("DISPATCHER_ERR", "Capture resize failed: ${t.message}")
-            } finally { latch.countDown() }
+            } finally {
+                try { pendingInput?.let(::releaseCaptureInput) }
+                finally { request.finishWithoutReplacement() }
+            }
         }
         if (!handler.post(resize)) return null
-        if (!latch.await(3, TimeUnit.SECONDS)) {
-            handler.removeCallbacks(resize)
-            return null
-        }
-        return resizedSurface
+        val surface = request.await(3000)
+        if (surface == null) handler.removeCallbacks(resize)
+        return surface
     }
+
+    fun captureSurfaceForSize(width: Int, height: Int): Surface? = captureInput
+        ?.takeIf { isRunning && it.width == width && it.height == height && it.surface.isValid }
+        ?.surface
 
     fun addSurface(surface: Surface, width: Int, height: Int, fps: Int = 60, threadId: Long = 0) {
         val handler = glHandler ?: return
@@ -592,16 +602,9 @@ class SunshineFrameDispatcher {
                     GLES20.glDeleteProgram(programId)
                     programId = 0
                 }
-                if (textureId != 0) {
-                    GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
-                    textureId = 0
-                }
-
-                surfaceTexture?.setOnFrameAvailableListener(null)
-                surfaceTexture?.release()
-                surfaceTexture = null
-                inputSurface?.release()
-                inputSurface = null
+                val input = captureInput
+                captureInput = null
+                input?.let(::releaseCaptureInput)
 
                 val dpy = eglDisplay
                 if (dpy != null && dpy != EGL14.EGL_NO_DISPLAY) {
@@ -691,15 +694,6 @@ class SunshineFrameDispatcher {
     }
 
     private fun initGl() {
-        val textures = IntArray(1)
-        GLES20.glGenTextures(1, textures, 0)
-        textureId = textures[0]
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-
         val vertexShader = loadShader(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER)
         val fragmentShader = loadShader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
 
@@ -723,20 +717,44 @@ class SunshineFrameDispatcher {
         uSamplerHandle = GLES20.glGetUniformLocation(prog, "sTexture")
     }
 
-    private fun initSurfaceTexture(width: Int, height: Int) {
-        val st = SurfaceTexture(textureId)
-        st.setDefaultBufferSize(width, height)
-        val surf = Surface(st)
-        surfaceTexture = st
-        inputSurface = surf
+    private fun createCaptureInput(width: Int, height: Int, handler: Handler): CaptureInput {
+        val textures = IntArray(1)
+        GLES20.glGenTextures(1, textures, 0)
+        val texture = textures[0]
+        check(texture != 0) { "Could not allocate capture texture" }
+        var source: SurfaceTexture? = null
+        var surface: Surface? = null
+        try {
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            val st = SurfaceTexture(texture)
+            source = st
+            st.setDefaultBufferSize(width, height)
+            val producer = Surface(st)
+            surface = producer
+            st.setOnFrameAvailableListener({
+                if (isRunning && captureInput?.source === st && !pendingTexture) {
+                    pendingTexture = true
+                    handler.post(latchFrameRunnable)
+                }
+            }, handler)
+            return CaptureInput(texture, st, producer, width, height)
+        } catch (error: Throwable) {
+            surface?.release()
+            source?.release()
+            GLES20.glDeleteTextures(1, textures, 0)
+            throw error
+        }
+    }
 
-        val handler = glHandler ?: return
-        st.setOnFrameAvailableListener({
-            if (isRunning && surfaceTexture === st && !pendingTexture) {
-                pendingTexture = true
-                handler.post(latchFrameRunnable)
-            }
-        }, handler)
+    private fun releaseCaptureInput(input: CaptureInput) {
+        input.source.setOnFrameAvailableListener(null)
+        input.surface.release()
+        input.source.release()
+        GLES20.glDeleteTextures(1, intArrayOf(input.texture), 0)
     }
 
     private fun restoreDummySurface() {
@@ -804,7 +822,7 @@ class SunshineFrameDispatcher {
             GLES20.glVertexAttribPointer(aTexCoordHandle, 2, GLES20.GL_FLOAT, false, 0, textureCoords)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, captureInput?.texture ?: 0)
             GLES20.glUniform1i(uSamplerHandle, 0)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)

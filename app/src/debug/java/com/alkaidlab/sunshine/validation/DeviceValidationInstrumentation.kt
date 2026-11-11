@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.app.Instrumentation
 import android.content.ComponentName
 import android.graphics.PixelFormat
+import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.media.Image
 import android.media.ImageReader
@@ -14,12 +15,14 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Surface
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
 import com.alkaidlab.sunshine.service.PrivilegedShell
 import com.alkaidlab.sunshine.service.VirtualScreenClient
 import com.alkaidlab.sunshine.BuildConfig
 import com.alkaidlab.sunshine.api.SunshineApiClient
 import com.alkaidlab.sunshine.service.HostIdentityFiles
+import com.alkaidlab.sunshine.service.SunshineFrameDispatcher
 import com.alkaidlab.sunshine.service.SunshineService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -77,6 +80,7 @@ class DeviceValidationInstrumentation : Instrumentation() {
             runBlocking {
                 when (val operation = options.getString("operation", "display")) {
                     "identity" -> validateHostIdentity(report)
+                    "capture-resize" -> validateCaptureResize(report)
                     "management" -> validateManagement(report)
                     "display" -> validateDisplay(report)
                     else -> error("Unknown validation operation: $operation")
@@ -91,6 +95,59 @@ class DeviceValidationInstrumentation : Instrumentation() {
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_CANCELED, result)
         } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    private suspend fun validateCaptureResize(report: JSONObject) {
+        val width = 640
+        val height = 360
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val callbackThread = HandlerThread("SunshineResizeProbe").apply { start() }
+        val samples = Samples()
+        reader.setOnImageAvailableListener({ source ->
+            try { source.acquireLatestImage()?.use { samples.add(it) } }
+            catch (error: Exception) { samples.failed(error) }
+        }, Handler(callbackThread.looper))
+        val dispatcher = SunshineFrameDispatcher()
+        suspend fun draw(surface: Surface, expectedWidth: Int, expectedHeight: Int, seed: Int) {
+            repeat(12) { frame ->
+                val canvas = surface.lockCanvas(null)
+                try {
+                    check(canvas.width == expectedWidth && canvas.height == expectedHeight) {
+                        "Unexpected producer geometry ${canvas.width}x${canvas.height}"
+                    }
+                    canvas.drawColor(Color.rgb(seed + frame * 5, 15 + frame * 7, 40 + frame * 4))
+                } finally { surface.unlockCanvasAndPost(canvas) }
+                delay(45)
+            }
+            check(samples.failure() == null) { samples.failure().orEmpty() }
+        }
+        try {
+            stage("capture-initial-gl-frames")
+            val original = dispatcher.start(width, height)
+            dispatcher.addSurface(reader.surface, width, height, 30)
+            draw(original, width, height, 5)
+            val originalFrames = samples.distinct()
+            check(originalFrames >= 4) { "The GL target received no changing pixels" }
+
+            stage("resize-live-capture-input")
+            val resized = checkNotNull(dispatcher.resizeCaptureSync(height, width)) { "Resize did not return a surface" }
+            check(resized !== original && dispatcher.captureSurfaceForSize(height, width) === resized)
+            draw(resized, height, width, 150)
+            val resizedFrames = samples.distinct() - originalFrames
+            check(resizedFrames >= 4 && dispatcher.getActiveTargetCount() == 1) { "Existing GL target stopped receiving frames" }
+            check(!original.isValid) { "Replaced producer was not released" }
+            report.put("originalDistinctFrames", originalFrames).put("resizedDistinctFrames", resizedFrames)
+                .put("originalWidth", width).put("originalHeight", height)
+                .put("resizedWidth", height).put("resizedHeight", width)
+                .put("sameGlTarget", true)
+        } finally {
+            dispatcher.removeSurfaceSync(reader.surface)
+            dispatcher.stop()
+            reader.setOnImageAvailableListener(null, null)
+            callbackThread.quitSafely()
+            callbackThread.join(1500)
+            reader.close()
+        }
     }
 
     private fun validateHostIdentity(report: JSONObject) {

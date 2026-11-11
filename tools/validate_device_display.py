@@ -16,7 +16,7 @@ parser.add_argument('--output',type=Path,default=Path('work/device-display-valid
 parser.add_argument('--system-desktop',action='store_true')
 parser.add_argument('--skip-build',action='store_true')
 parser.add_argument('--unminified',action='store_true',help='Use debug instead of the release-equivalent validation build')
-parser.add_argument('--operation',choices=['display','management','identity'],default='display')
+parser.add_argument('--operation',choices=['display','management','identity','capture-resize'],default='display')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[1]
 args.output=args.output.resolve()
