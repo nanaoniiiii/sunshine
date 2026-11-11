@@ -52,6 +52,15 @@ android {
         debug {
             isMinifyEnabled = false
         }
+        create("validation") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
+    }
+
+    sourceSets.getByName("validation") {
+        manifest.srcFile("src/debug/AndroidManifest.xml")
+        java.srcDir("src/debug/java")
     }
 
     testOptions {

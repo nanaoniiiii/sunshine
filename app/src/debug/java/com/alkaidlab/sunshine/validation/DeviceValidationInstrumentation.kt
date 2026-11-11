@@ -1,0 +1,169 @@
+package com.alkaidlab.sunshine.validation
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Instrumentation
+import android.content.ComponentName
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.media.Image
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.provider.Settings
+import com.alkaidlab.sunshine.service.SunshineRuntimeManager
+import com.alkaidlab.sunshine.service.PrivilegedShell
+import com.alkaidlab.sunshine.service.VirtualScreenClient
+import com.alkaidlab.sunshine.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Explicit opt-in hardware validation; never creates an audio or Moonlight session. */
+class DeviceValidationInstrumentation : Instrumentation() {
+    private var options = Bundle()
+    @Volatile private var lastStage = "initializing"
+    private fun stage(name: String) {
+        lastStage = name
+        sendStatus(1, Bundle().apply { putString("stage", name) })
+    }
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        options = arguments ?: Bundle()
+        start()
+    }
+    override fun onStart() {
+        val report = JSONObject().put("passed", false).put("buildType", BuildConfig.BUILD_TYPE)
+        val result = Bundle()
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { sendStatus(-1, Bundle().apply {
+                putString("uncaught", "$lastStage / ${thread.name}: ${error.stackTraceToString().take(6000)}")
+            }) }
+            if (previousHandler != null) previousHandler.uncaughtException(thread, error)
+            else android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        try {
+            check(options.getString("permitDisplay") == "true") { "Pass permitDisplay=true to run hardware validation" }
+            waitForIdleSync()
+            if (Build.VERSION.SDK_INT >= 30) {
+                val manager = targetContext.getSystemService(ActivityManager::class.java)
+                val exits = JSONArray()
+                manager.getHistoricalProcessExitReasons(targetContext.packageName, 0, 6).forEach {
+                    exits.put(JSONObject().put("process", it.processName).put("time", it.timestamp)
+                        .put("reason", it.reason).put("status", it.status).put("description", it.description))
+                }
+                sendStatus(1, Bundle().apply { putString("previousExits", exits.toString()) })
+            }
+            runBlocking { validateDisplay(report) }
+            report.put("passed", true)
+            result.putString("metrics", report.toString())
+            finish(Activity.RESULT_OK, result)
+        } catch (error: Throwable) {
+            report.put("error", "${error.javaClass.simpleName}: ${error.message}")
+            report.put("trace", error.stackTraceToString().take(6000))
+            result.putString("metrics", report.toString())
+            finish(Activity.RESULT_CANCELED, result)
+        } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    private suspend fun validateDisplay(report: JSONObject) {
+        val app = targetContext.applicationContext
+        val runtime = SunshineRuntimeManager.getInstance()
+        check(runtime.getActiveSessions().isEmpty()) { "An existing stream must not be interrupted" }
+        check(!runtime.virtualScreenState.value.active) { "An existing virtual display must not be replaced" }
+        // The manager delivers its Binder asynchronously after a process restart.
+        val backendDeadline = SystemClock.elapsedRealtime() + 10000
+        while (!PrivilegedShell.available() && SystemClock.elapsedRealtime() < backendDeadline) delay(200)
+        report.put("privilegedBackendReady", PrivilegedShell.available())
+        val displays = app.getSystemService(DisplayManager::class.java)
+        val originalIds = displays.displays.map { it.displayId }.toSet()
+        val desktopBefore = Settings.Global.getString(app.contentResolver, "force_desktop_mode_on_external_displays")
+        val losses = AtomicInteger()
+        val client = VirtualScreenClient(app) { losses.incrementAndGet() }
+        val width = 1280
+        val height = 720
+        val callbackThread = HandlerThread("SunshineDisplayProbe").apply { start() }
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val samples = Samples()
+        reader.setOnImageAvailableListener({ source ->
+            try { source.acquireLatestImage()?.use { samples.add(it) } }
+            catch (error: Exception) { samples.failed(error) }
+        }, Handler(callbackThread.looper))
+        try {
+            stage("connect")
+            val connectedAt = SystemClock.elapsedRealtime()
+            val connections = coroutineScope {
+                val first = async(Dispatchers.Default) { client.connect() }
+                val second = async(Dispatchers.Default) { client.connect() }
+                first.await() to second.await()
+            }
+            check(connections.first === connections.second) { "Concurrent callers did not share one connection" }
+            report.put("sharedConnection", true).put("bindingMs", SystemClock.elapsedRealtime() - connectedAt)
+            stage("connected")
+            report.put("connectedPeer", JSONObject(client.snapshot()))
+            val systemDesktop = options.getString("desktop") == "system"
+            stage("create-display")
+            val id = client.create(width, height, 240, reader.surface, "desktop", 60, systemDesktop, false)
+            check(id > 0 && id !in originalIds) { "Expected a newly owned secondary display, got $id" }
+            report.put("createdDisplayId", id).put("snapshot", JSONObject(client.snapshot()))
+            stage("launch-pattern")
+            val component = ComponentName(context.packageName, DisplayProbeActivity::class.java.name)
+            DisplayProbeActivity.lastDisplayId = -1
+            check(client.launch(component.flattenToString())) { "Could not launch the silent pattern on the selected display" }
+            val deadline = SystemClock.elapsedRealtime() + 10000
+            while (SystemClock.elapsedRealtime() < deadline && (samples.distinct() < 4 || DisplayProbeActivity.lastDisplayId != id)) delay(100)
+            check(DisplayProbeActivity.lastDisplayId == id) { "Pattern activity did not run on the selected display" }
+            check(samples.failure() == null) { samples.failure().orEmpty() }
+            check(samples.distinct() >= 4) { "No changing pixels received from the selected display" }
+            delay(1000)
+            report.put("receivedFrames", samples.frames()).put("distinctFrames", samples.distinct())
+            report.put("activityDisplayId", DisplayProbeActivity.lastDisplayId).put("activityDrawnFrames", DisplayProbeActivity.drawnFrames.get())
+            report.put("imageWidth", width).put("imageHeight", height)
+            stage("pixels-received")
+            check(losses.get() == 0) { "Display service disconnected during validation" }
+        } finally {
+            stage("release-display")
+            client.release()
+            reader.setOnImageAvailableListener(null, null)
+            callbackThread.quitSafely()
+            callbackThread.join(1500)
+            reader.close()
+            stage("resources-released")
+        }
+        val cleanupDeadline = SystemClock.elapsedRealtime() + 5000
+        while (displays.displays.map { it.displayId }.toSet() != originalIds && SystemClock.elapsedRealtime() < cleanupDeadline) delay(100)
+        check(displays.displays.map { it.displayId }.toSet() == originalIds) { "Created display was not released" }
+        check(Settings.Global.getString(app.contentResolver, "force_desktop_mode_on_external_displays") == desktopBefore) { "Desktop policy was not restored" }
+        report.put("displayReleased", true).put("desktopSettingRestored", true)
+    }
+
+    private class Samples {
+        private var count = 0
+        private var error: String? = null
+        private val signatures = mutableSetOf<Long>()
+        @Synchronized fun add(image: Image) {
+            val plane = image.planes.first()
+            val bytes = plane.buffer
+            var signature = 1L
+            for (row in 1..4) for (column in 1..4) {
+                val offset = (image.height * row / 5) * plane.rowStride + (image.width * column / 5) * plane.pixelStride
+                for (channel in 0..2) signature = signature * 131 + (bytes.get(offset + channel).toInt() and 255)
+            }
+            count++
+            signatures += signature
+        }
+        @Synchronized fun frames() = count
+        @Synchronized fun distinct() = signatures.size
+        @Synchronized fun failed(value: Exception) { error = "${value.javaClass.simpleName}: ${value.message}" }
+        @Synchronized fun failure() = error
+    }
+}

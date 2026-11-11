@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="com.alkaidlab.sunshine.validation.DeviceValidationInstrumentation"
+        android:targetPackage="com.alkaidlab.sunshine"
+        android:functionalTest="true" />
+    <application>
+        <activity
+            android:name="com.alkaidlab.sunshine.validation.DisplayProbeActivity"
+            android:exported="true"
+            android:taskAffinity="com.alkaidlab.sunshine.displayvalidation"
+            android:excludeFromRecents="true"
+            android:resizeableActivity="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+</manifest>
