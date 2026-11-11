@@ -161,8 +161,10 @@ class SunshineService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var apiServer: SunshineApiServer? = null
-    private val discovery = DiscoveryRegistrations<JmDNS>({ it.close() }, {
+    private val management = ServiceResources<SunshineApiServer>({ it.stop() }, {
+        SunshineLogManager.log("HTTP_SERVER_ERR", "Management resource close failed: ${it.message}")
+    })
+    private val discovery = ServiceResources<JmDNS>({ it.close() }, {
         SunshineLogManager.log("MDNS_ERR", "Discovery resource close failed: ${it.message}")
     })
     private val discoveryChanges = Channel<Unit>(Channel.CONFLATED)
@@ -291,11 +293,9 @@ class SunshineService : Service() {
                 val stateFile = File(filesDir, "sunshine_state.json")
 
                 // 2. Start Embedded REST API Server on port 47990
-                apiServer?.stop()
-                apiServer = SunshineApiServer(this@SunshineService, 47990).apply {
-                    start()
-                }
-                SunshineLogManager.log("HTTP_SERVER", "REST API server listening on http://0.0.0.0:47990")
+                val generation = management.begin() ?: return@launch
+                if (!management.install(generation, { SunshineApiServer(this@SunshineService, 47990) }, { it.start() })) return@launch
+                SunshineLogManager.log("HTTP_SERVER", "Local management API listening on http://127.0.0.1:47990")
 
                 // 3. Configure Native Sunshine Engine from sunshine.conf
                 SunshineRuntimeManager.getInstance().reloadConfig(this@SunshineService)
@@ -397,6 +397,7 @@ class SunshineService : Service() {
         super.onDestroy()
         isRunning = false
         serviceScope.cancel()
+        management.close()
         discoveryChanges.close()
         if (watchingNetworks) {
             try { connectivity.unregisterNetworkCallback(networkEvents) } catch (_: RuntimeException) {}
@@ -412,13 +413,20 @@ class SunshineService : Service() {
         SunshineRuntimeManager.getInstance().captureRecovery = null
         SunshineRuntimeManager.getInstance().releaseAll()
 
-        try {
-            apiServer?.stop()
-        } catch (_: Exception) {}
         serviceScope.cancel()
         streamingPower.release()
         SunshineLogManager.log("SERVICE", "SunshineService destroyed")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun dump(fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
+        // ActivityManager enforces DUMP permission before invoking a Service dump.
+        // Ordinary bug reports never include the management credential.
+        if (args?.contains("--admin-token") == true) {
+            val token = com.alkaidlab.sunshine.api.LocalApiAccess.authorization(47990)?.removePrefix("Bearer ")
+            if (token != null) writer.println("SUNSHINE_ADMIN_TOKEN=$token")
+            else writer.println("Sunshine management service is not ready")
+        } else writer.println("SunshineService running=$isRunning")
+    }
 }

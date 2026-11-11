@@ -9,13 +9,17 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+import atexit
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from host_api import HostApi
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--adb', required=True)
     parser.add_argument('--serial', required=True)
-    parser.add_argument('--host', required=True)
+    parser.add_argument('--host', default='127.0.0.1', help='Legacy option; management uses the selected ADB device')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=90)
     parser.add_argument('--interval', type=float, default=15)
@@ -24,6 +28,8 @@ def main():
     if args.seconds < 1 or args.interval < 0.5:
         parser.error('seconds must be positive and interval must be at least 0.5 seconds')
     args.output.mkdir(parents=True, exist_ok=True)
+    management = HostApi(args.adb, args.serial).__enter__()
+    atexit.register(management.close)
 
     def shell(*command):
         result = subprocess.run([args.adb, '-s', args.serial, 'shell', *command],
@@ -33,8 +39,7 @@ def main():
         return result.stdout
 
     def api(path):
-        with urllib.request.urlopen(f'http://{args.host}:47990/api/{path}', timeout=8) as response:
-            return json.load(response)
+        return management.request(path, timeout=8)
 
     def sample(label):
         result = {'elapsed': round(time.monotonic() - start, 2), 'diagnostics': api('diagnostics'),

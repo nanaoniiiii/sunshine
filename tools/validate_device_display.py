@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 import urllib.request
+from host_api import HostApi
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--serial',action='append',required=True)
@@ -15,6 +16,7 @@ parser.add_argument('--output',type=Path,default=Path('work/device-display-valid
 parser.add_argument('--system-desktop',action='store_true')
 parser.add_argument('--skip-build',action='store_true')
 parser.add_argument('--unminified',action='store_true',help='Use debug instead of the release-equivalent validation build')
+parser.add_argument('--operation',choices=['display','management'],default='display')
 args=parser.parse_args()
 root=Path(__file__).resolve().parents[1]
 args.output=args.output.resolve()
@@ -54,8 +56,9 @@ for serial in args.serial:
     port=None
     installed=False
     original=None
+    admin=None
     def api(path):
-        return json.load(opener.open('http://127.0.0.1:'+port+'/api/'+path,timeout=4))
+        return admin.request(path, timeout=4)
     def launch():
         adb(serial,'shell','am','start','--display','0','--activity-single-top','--activity-clear-top','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',package+'/.ui.MainActivity',timeout=15)
     def policy():
@@ -66,6 +69,7 @@ for serial in args.serial:
             'desktop':['settings','get','global','force_desktop_mode_on_external_displays']}.items()}
     try:
         port=adb(serial,'forward','tcp:0','tcp:47990').stdout.strip()
+        admin=HostApi('adb', serial, base_url='http://127.0.0.1:'+port+'/api/')
         launch()
         deadline=time.monotonic()+30
         while True:
@@ -83,7 +87,7 @@ for serial in args.serial:
         installed=True
         adb(serial,'install','--user','0','-r','-t',target)
         try:
-            result=adb(serial,'shell','am','instrument','-w','-r','-e','permitDisplay','true','-e','desktop','system' if args.system_desktop else 'sunshine',package+'/'+runner,check=False,timeout=90)
+            result=adb(serial,'shell','am','instrument','-w','-r','-e','permitDisplay','true','-e','operation',args.operation,'-e','desktop','system' if args.system_desktop else 'sunshine',package+'/'+runner,check=False,timeout=90)
         except subprocess.TimeoutExpired:
             adb(serial,'shell','am','force-stop',package)
             raise RuntimeError('Instrumentation timed out; stopped the test-owned target process')

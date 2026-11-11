@@ -3,10 +3,10 @@ package com.alkaidlab.sunshine.service
 import org.junit.Assert.*
 import org.junit.Test
 
-class DiscoveryRegistrationsTest {
+class ServiceResourcesTest {
     @Test fun successfulRegistrationLivesUntilClose() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         val revision = resources.begin()!!
         assertTrue(resources.install(revision, { "wifi" }, {}))
         assertTrue(closed.isEmpty())
@@ -16,7 +16,7 @@ class DiscoveryRegistrationsTest {
     }
     @Test fun failedAnnouncementClosesThePartiallyCreatedResource() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         assertThrows(IllegalStateException::class.java) {
             resources.install(resources.begin()!!, { "partial" }, { error("registration failed") })
         }
@@ -26,7 +26,7 @@ class DiscoveryRegistrationsTest {
     }
     @Test fun newAddressesRetirePreviousRegistrationsAndRejectOldWork() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         val first = resources.begin()!!
         resources.install(first, { "old" }, {})
         val second = resources.begin()!!
@@ -38,14 +38,14 @@ class DiscoveryRegistrationsTest {
     }
     @Test fun stopDuringRegistrationClosesItsLateResource() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         assertFalse(resources.install(resources.begin()!!, { "late" }, { resources.close() }))
         assertEquals(listOf("late"), closed)
         assertNull(resources.begin())
     }
     @Test fun replacedGenerationCannotPublishAfterItsAnnouncementCompletes() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         var next = 0L
         assertFalse(resources.install(resources.begin()!!, { "obsolete" }, { next = resources.begin()!! }))
         assertEquals(listOf("obsolete"), closed)
@@ -56,7 +56,7 @@ class DiscoveryRegistrationsTest {
     @Test fun oneCloseFailureDoesNotSkipOtherSockets() {
         val closed = mutableListOf<String>()
         var failures = 0
-        val resources = DiscoveryRegistrations<String>({ closed += it; if (it == "bad") error("close failed") }, { failures++ })
+        val resources = ServiceResources<String>({ closed += it; if (it == "bad") error("close failed") }, { failures++ })
         val revision = resources.begin()!!
         resources.install(revision, { "bad" }, {})
         resources.install(revision, { "good" }, {})
@@ -65,14 +65,14 @@ class DiscoveryRegistrationsTest {
         assertEquals(1, failures)
     }
     @Test fun stoppedRegistryDoesNotCreateMoreResources() {
-        val resources = DiscoveryRegistrations<String>({})
+        val resources = ServiceResources<String>({})
         val revision = resources.begin()!!
         resources.close()
         assertFalse(resources.install(revision, { fail("closed factory called"); "bad" }, {}))
     }
     @Test fun asynchronousCloseFencesRegistrationBeforeCleanupRuns() {
         val closed = mutableListOf<String>()
-        val resources = DiscoveryRegistrations<String>({ closed += it })
+        val resources = ServiceResources<String>({ closed += it })
         val revision = resources.begin()!!
         resources.install(revision, { "old" }, {})
         var pending: (() -> Unit)? = null

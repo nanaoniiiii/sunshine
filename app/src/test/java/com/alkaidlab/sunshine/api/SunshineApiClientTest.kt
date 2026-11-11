@@ -14,6 +14,7 @@ class SunshineApiClientTest {
         server.soTimeout = 3000
         val executor = Executors.newSingleThreadExecutor()
         try {
+            LocalApiAccess.publish(server.localPort, server, LocalApiAccess.newToken())
             ProxySelector.setDefault(object : ProxySelector() {
                 override fun select(uri: URI): List<Proxy> {
                     // OpenJDK's Socket implementation also asks about SOCKS;
@@ -37,6 +38,11 @@ class SunshineApiClientTest {
                 assertEquals(200, it.code); assertEquals("{}", it.body!!.string())
             }
             assertTrue(served.get(3, TimeUnit.SECONDS))
-        } finally { ProxySelector.setDefault(previous); server.close(); executor.shutdownNow() }
+        } finally {
+            ProxySelector.setDefault(previous)
+            LocalApiAccess.release(server.localPort, server)
+            server.close()
+            executor.shutdownNow()
+        }
     }
 }

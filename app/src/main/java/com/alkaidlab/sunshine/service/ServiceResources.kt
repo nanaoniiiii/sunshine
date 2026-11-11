@@ -1,7 +1,7 @@
 package com.alkaidlab.sunshine.service
 
-/** Owns one generation of discovery resources, including in-flight registrations. */
-internal class DiscoveryRegistrations<T>(
+/** Owns one generation of service resources, including in-flight registrations. */
+internal class ServiceResources<T>(
     private val release: (T) -> Unit,
     private val releaseError: (Exception) -> Unit = {}
 ) {

@@ -17,7 +17,32 @@ import java.util.UUID
 class SunshineApiServer(
     private val context: Context,
     port: Int = 47990
-) : NanoHTTPD(port) {
+) : NanoHTTPD("127.0.0.1", port) {
+
+    private val accessToken = LocalApiAccess.newToken()
+    private val accessLock = Any()
+    private var accessPort = -1
+    private var terminated = false
+
+    override fun start(timeout: Int, daemon: Boolean) {
+        super.start(timeout, daemon)
+        val accepted = synchronized(accessLock) {
+            if (terminated) false else {
+                accessPort = listeningPort
+                LocalApiAccess.publish(accessPort, this, accessToken)
+                true
+            }
+        }
+        if (!accepted) super.stop()
+    }
+
+    override fun stop() {
+        synchronized(accessLock) {
+            terminated = true
+            if (accessPort > 0) LocalApiAccess.release(accessPort, this)
+        }
+        super.stop()
+    }
 
     private val gson = com.google.gson.GsonBuilder().serializeNulls().create()
     private val configLock = Any()
@@ -111,6 +136,15 @@ class SunshineApiServer(
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri
         val method = session.method
+
+        if (uri.startsWith("/api/") && !LocalApiAccess.accepts(accessToken, session.headers["authorization"]))
+            return newFixedLengthResponse(Response.Status.UNAUTHORIZED, "application/json",
+                "{\"status\":\"false\",\"error\":\"Local management authorization required\"}").apply {
+                    // The body has deliberately not been parsed. Do not reuse
+                    // this connection with unread bytes from a rejected POST.
+                    closeConnection(true)
+                    addHeader("WWW-Authenticate", "Bearer realm=\"SunshineLocal\"")
+                }
 
         // Only log state-mutating requests (POST/DELETE) to avoid flooding the real-time log stream
         if (method != Method.GET) {

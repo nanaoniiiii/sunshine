@@ -6,6 +6,7 @@ import com.google.gson.JsonParser
 import fi.iki.elonen.NanoHTTPD
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,15 +33,19 @@ class SunshineApiServerStateTest {
         File(state.path + ".bak").delete()
         File(state.path + ".new").delete()
         server = SunshineApiServer(context, 0)
+        server.start()
         state.writeText(fixture)
     }
+
+    @After fun closeServer() { if (this::server.isInitialized) server.stop() }
 
     private fun session(uri: String, body: String? = null, beforeBody: () -> Unit = {}): NanoHTTPD.IHTTPSession =
         Proxy.newProxyInstance(javaClass.classLoader, arrayOf(NanoHTTPD.IHTTPSession::class.java)) { proxy, method, args ->
             when (method.name) {
                 "getUri" -> uri
                 "getMethod" -> if (body == null) NanoHTTPD.Method.GET else NanoHTTPD.Method.POST
-                "getHeaders", "getParms", "getParameters" -> mutableMapOf<String, String>()
+                "getHeaders" -> mutableMapOf("authorization" to checkNotNull(LocalApiAccess.authorization(server.listeningPort)))
+                "getParms", "getParameters" -> mutableMapOf<String, String>()
                 "getInputStream" -> ByteArrayInputStream(body.orEmpty().toByteArray())
                 "parseBody" -> {
                     beforeBody()

@@ -18,6 +18,8 @@ import com.alkaidlab.sunshine.service.SunshineRuntimeManager
 import com.alkaidlab.sunshine.service.PrivilegedShell
 import com.alkaidlab.sunshine.service.VirtualScreenClient
 import com.alkaidlab.sunshine.BuildConfig
+import com.alkaidlab.sunshine.api.SunshineApiClient
+import com.alkaidlab.sunshine.service.SunshineService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -63,7 +65,10 @@ class DeviceValidationInstrumentation : Instrumentation() {
                 }
                 sendStatus(1, Bundle().apply { putString("previousExits", exits.toString()) })
             }
-            runBlocking { validateDisplay(report) }
+            runBlocking {
+                if (options.getString("operation") == "management") validateManagement(report)
+                else validateDisplay(report)
+            }
             report.put("passed", true)
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_OK, result)
@@ -73,6 +78,44 @@ class DeviceValidationInstrumentation : Instrumentation() {
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_CANCELED, result)
         } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    private suspend fun validateManagement(report: JSONObject) {
+        check(!SunshineRuntimeManager.getInstance().diagnostics().audio.capturing) { "Audio must remain idle" }
+        stage("start-management")
+        SunshineService.start(targetContext.applicationContext)
+        val deadline = SystemClock.elapsedRealtime() + 15000
+        var accepted = false
+        while (SystemClock.elapsedRealtime() < deadline && !accepted) {
+            try {
+                val request = okhttp3.Request.Builder().url("http://127.0.0.1:47990/api/update-status").build()
+                SunshineApiClient.okHttpClient.newCall(request).execute().use {
+                    accepted = it.code == 200 && JSONObject(it.body!!.string()).getInt("installedCode") == BuildConfig.VERSION_CODE
+                }
+            } catch (_: Exception) {}
+            if (!accepted) delay(200)
+        }
+        check(accepted) { "App control client could not access its authenticated API" }
+        report.put("appRequestStatus", 200)
+        stage("check-management-boundary")
+        val request = okhttp3.Request.Builder().url("http://127.0.0.1:47990/api/update-status").build()
+        val plain = okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).build()
+        plain.newCall(request).execute().use {
+            check(it.code == 401) { "Unauthenticated management request was accepted" }
+            report.put("unauthenticatedStatus", it.code)
+        }
+        val address = SunshineService.currentIp
+        if (address != "127.0.0.1") {
+            var exposed = false
+            try {
+                java.net.Socket().use { it.connect(java.net.InetSocketAddress(address, 47990), 1500); exposed = true }
+            } catch (_: java.io.IOException) {}
+            check(!exposed) { "Management API is reachable through the LAN interface" }
+            report.put("lanManagementExposed", false)
+        }
+        val audioCapturing = SunshineRuntimeManager.getInstance().diagnostics().audio.capturing
+        check(!audioCapturing) { "Audio must remain idle" }
+        report.put("audioCapturingAfter", audioCapturing)
     }
 
     private suspend fun validateDisplay(report: JSONObject) {

@@ -16,6 +16,15 @@ object SunshineApiClient {
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (request.url.host != "127.0.0.1") throw java.io.IOException("管理接口只允许本机访问")
+                val authorization = LocalApiAccess.authorization(request.url.port)
+                    ?: throw java.io.IOException("本机管理服务尚未就绪")
+                chain.proceed(request.newBuilder().header("Authorization", authorization).build())
+            }
             .addInterceptor(HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.BASIC
             })

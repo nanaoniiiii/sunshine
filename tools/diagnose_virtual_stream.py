@@ -7,9 +7,11 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+import atexit
+from host_api import HostApi
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--host', required=True)
+parser.add_argument('--host', default='127.0.0.1', help='Legacy host without ADB; current hosts use --adb and --serial')
 parser.add_argument('--tag', required=True)
 parser.add_argument('--seconds', type=int, default=20)
 parser.add_argument('--adb')
@@ -28,18 +30,16 @@ if args.source_package and not args.adb:
     parser.error('--source-package requires ADB and --serial')
 folder = Path('work/virtual-stream-network') / args.tag
 folder.mkdir(parents=True, exist_ok=True)
+management = HostApi(args.adb, args.serial, host=args.host).__enter__()
+atexit.register(management.close)
 
 
 def get(path):
-    with urllib.request.urlopen(f'http://{args.host}:47990/api/{path}', timeout=8) as response:
-        return json.load(response)
+    return management.request(path, timeout=8)
 
 
 def panel(off):
-    request = urllib.request.Request(f'http://{args.host}:47990/api/virtual-screen/panel',
-                                     data=json.dumps({'off': off}).encode(), headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        result = json.load(response)
+    result = management.request('virtual-screen/panel', {'off': off}, timeout=10)
     if result.get('status') != 'true':
         raise RuntimeError(result)
 
