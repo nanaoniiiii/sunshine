@@ -179,6 +179,9 @@ object InputBroker {
             16, 0xa0 -> KeyEvent.KEYCODE_SHIFT_LEFT; 0xa1 -> KeyEvent.KEYCODE_SHIFT_RIGHT
             17, 0xa2 -> KeyEvent.KEYCODE_CTRL_LEFT; 0xa3 -> KeyEvent.KEYCODE_CTRL_RIGHT
             18, 0xa4 -> KeyEvent.KEYCODE_ALT_LEFT; 0xa5 -> KeyEvent.KEYCODE_ALT_RIGHT
+            0xad -> KeyEvent.KEYCODE_VOLUME_MUTE
+            0xae -> KeyEvent.KEYCODE_VOLUME_DOWN
+            0xaf -> KeyEvent.KEYCODE_VOLUME_UP
             0xba -> KeyEvent.KEYCODE_SEMICOLON; 0xbb -> KeyEvent.KEYCODE_EQUALS; 0xbc -> KeyEvent.KEYCODE_COMMA
             0xbd -> KeyEvent.KEYCODE_MINUS; 0xbe -> KeyEvent.KEYCODE_PERIOD; 0xbf -> KeyEvent.KEYCODE_SLASH
             0xc0 -> KeyEvent.KEYCODE_GRAVE; 0xdb -> KeyEvent.KEYCODE_LEFT_BRACKET; 0xdc -> KeyEvent.KEYCODE_BACKSLASH

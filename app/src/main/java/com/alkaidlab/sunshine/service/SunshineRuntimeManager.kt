@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.graphics.Point
 import android.view.Display
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
@@ -54,6 +55,7 @@ class SunshineRuntimeManager private constructor() {
     }
 
     private var context: Context? = null
+    @Volatile private var hostMediaVolume: HostMediaVolume? = null
     @Volatile private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     @Volatile private var audioRecord: AudioRecord? = null
@@ -278,6 +280,7 @@ class SunshineRuntimeManager private constructor() {
 
     fun initialize(appContext: Context) {
         this.context = appContext.applicationContext
+        hostMediaVolume = appContext.getSystemService(AudioManager::class.java)?.let(::HostMediaVolume)
         _streamDisplayMode.value = StreamDisplayPreferences(appContext).read()
         if (captureDisplayManager == null) {
             captureDisplayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -1308,7 +1311,8 @@ class SunshineRuntimeManager private constructor() {
         audioBuffer.clear()
     }
 
-    // Audio capture via AudioPlaybackCapture
+    // AudioPlaybackCapture uses the system's separate, fixed-gain loopback mix.
+    // Keep host speaker volume out of the PCM path, including when the host is muted.
     @Synchronized
     private fun startAudioCapture(packetDuration: Int = 10) {
         val ctx = context ?: return
@@ -1538,6 +1542,7 @@ class SunshineRuntimeManager private constructor() {
             return
         }
         if (SunshineEngineBridge.injectKeyboard(keyCode, isDown, modifiers)) return
+        if (hostMediaVolume?.handleKey(keyCode, isDown) == true) return
         if (_virtualScreenState.value.busy && !preparingLocalDex) return
         if (_virtualScreenState.value.active) {
             if (_virtualScreenState.value.systemDexMirror && sourceDisplayId == Display.DEFAULT_DISPLAY) onRemoteInput()
