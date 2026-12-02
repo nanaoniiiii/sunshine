@@ -70,8 +70,9 @@ public final class NativeServer {
         SunshineEngineBridge.videoFrameProgress(threadId, presentationTimeUs, released);
     }
     public static void createVirtualDisplay(int width, int height, int fps, int audioMs,
-            Surface surface, boolean audio, int appId, String clientId, String clientAddress) {
-        SunshineEngineBridge.streamStarted(width, height, fps, audioMs, surface, audio, appId, clientId, clientAddress);
+            Surface surface, boolean legacyAudioFlag, int appId, String clientId, String clientAddress) {
+        // Keep the JNI signature used by the shipped engine. Android always captures playback for active sessions.
+        SunshineEngineBridge.streamStarted(width, height, fps, audioMs, surface, appId, clientId, clientAddress);
     }
     public static void stopVirtualDisplay() { SunshineEngineBridge.streamStopped(); }
     public static boolean pauseVirtualDisplay() { return SunshineEngineBridge.streamPaused(); }

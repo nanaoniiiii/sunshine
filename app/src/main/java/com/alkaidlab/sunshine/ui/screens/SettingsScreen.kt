@@ -1,6 +1,5 @@
 package com.alkaidlab.sunshine.ui.screens
 
-import android.media.AudioManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -8,7 +7,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,13 +19,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.alkaidlab.sunshine.data.EncoderCapability
-import com.alkaidlab.sunshine.service.HostMediaVolume
 import com.alkaidlab.sunshine.ui.components.*
 import com.alkaidlab.sunshine.ui.theme.*
 import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
@@ -84,7 +80,6 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                 Text("开机即连包含服务常驻。Android 10–13 首次启用需通过 Shizuku 完成一次后台录屏授权；开机录屏无需再次打开管理器。远程操作仍需 Shizuku 服务可用。",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
             } }
-            item { HostMediaVolumeSettings() }
             if (saveError != null) item { SectionCard("设置未保存", Icons.Default.ErrorOutline) {
                 Text(saveError.orEmpty(), color = AccentRed, style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = { viewModel.retrySettingsSave() }, enabled = !saving) { Text("重试") }
@@ -183,28 +178,6 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
         text = { Text("正在连接的客户端会断开。重启后应用当前设置。") },
         confirmButton = { TextButton(onClick = { viewModel.restartServer(); restart = false }) { Text("重启") } },
         dismissButton = { TextButton(onClick = { restart = false }) { Text("取消") } })
-}
-
-@Composable
-private fun HostMediaVolumeSettings() {
-    val context = LocalContext.current
-    val volume = remember(context) { context.getSystemService(AudioManager::class.java)?.let(::HostMediaVolume) }
-    val adjustable = volume?.isFixed == false
-    SectionCard("被控端声音", Icons.AutoMirrored.Filled.VolumeUp) {
-        Text(
-            if (adjustable) "调整此设备的媒体音量。串流播放音量在控制端调整。" else "当前设备的媒体音量由系统或外部设备控制。",
-            color = TextSecondary,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { volume?.adjust(AudioManager.ADJUST_LOWER) }, enabled = adjustable) { Text("降低音量") }
-            TextButton(onClick = { volume?.adjust(AudioManager.ADJUST_RAISE) }, enabled = adjustable) { Text("提高音量") }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { volume?.adjust(AudioManager.ADJUST_MUTE) }, enabled = adjustable) { Text("静音") }
-            TextButton(onClick = { volume?.adjust(AudioManager.ADJUST_UNMUTE) }, enabled = adjustable) { Text("取消静音") }
-        }
-    }
 }
 
 @Composable
