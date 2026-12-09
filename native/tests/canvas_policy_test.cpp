@@ -13,6 +13,9 @@ int main() {
     assert(stream_canvas(1280,720,1080,1080,true)==std::make_pair(1080,1080));
     // Some OEM logical overrides are odd; 4:2:0 encoders require even pixels.
     assert(stream_canvas(1280,720,3893,1751,true)==std::make_pair(3894,1752));
+    assert(stream_canvas(1125,2436,1080,2400,false)==std::make_pair(1126,2436));
+    assert(oriented_canvas(1179,2557,1440,3200,false)==std::make_pair(1180,2558));
+    assert(oriented_canvas(2436,1125,1440,3200,true)==std::make_pair(1126,2436));
     assert(oriented_canvas(1440,3200,3200,1440,true)==std::make_pair(3200,1440));
     assert(oriented_canvas(1440,3200,1440,3200,true)==std::make_pair(1440,3200));
     assert(oriented_canvas(1280,720,1440,3200,true)==std::make_pair(720,1280));

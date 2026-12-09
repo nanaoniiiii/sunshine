@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
                     darkTheme = darkTheme,
                     onToggleTheme = { themeOverride = !darkTheme; themePreferences.edit().putString("theme", if (!darkTheme) "dark" else "light").apply() },
                     onFollowSystemTheme = { themeOverride = null; themePreferences.edit().putString("theme", "system").apply() },
-                    onRequestMediaProjection = { requestMediaProjection() },
+                    onRequestMediaProjection = { requestMediaProjection(explicitRequest = true) },
                     onRequestShizuku = { requestShizukuPermission() },
                     onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() }
                 )
@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
-    private fun requestMediaProjection() {
+    private fun requestMediaProjection(explicitRequest: Boolean = false) {
         if (projectionRequestPending || com.alkaidlab.sunshine.service.BootCaptureBootstrap.pending) return
         projectionRequestPending = true
         lifecycleScope.launch {
@@ -196,12 +196,14 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
                 if (com.alkaidlab.sunshine.service.ServiceStartupSettings.read(this@MainActivity).instantConnect) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.alkaidlab.sunshine.service.SunshineRuntimeManager.getInstance().captureRecovery?.ensureForStream()
+                    val recovered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.alkaidlab.sunshine.service.SunshineRuntimeManager.getInstance().captureRecovery?.ensureForStream(explicitRequest) == true
                     }
-                    projectionRequestPending = false
-                    viewModel.checkSystemPermissions()
-                    return@launch
+                    if (!explicitRequest || recovered || com.alkaidlab.sunshine.service.SunshineRuntimeManager.getInstance().getMediaProjection() != null) {
+                        projectionRequestPending = false
+                        viewModel.checkSystemPermissions()
+                        return@launch
+                    }
                 }
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())

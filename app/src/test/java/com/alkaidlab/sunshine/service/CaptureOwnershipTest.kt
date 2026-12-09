@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureOwnershipTest {
+    @Test fun anExplicitStreamCanUseTheSavedGrantWhenTheOwnerIsUnknown() {
+        val host = "com.alkaidlab.sunshine"
+        assertEquals(false, CaptureOwnership.Unknown.permitsCapture(host, initialStartup = false, streamRequested = false))
+        assertEquals(true, CaptureOwnership.Unknown.permitsCapture(host, initialStartup = false, streamRequested = true))
+        assertEquals(true, CaptureOwnership.Unknown.permitsCapture(host, initialStartup = true, streamRequested = false))
+        assertEquals(false, CaptureOwnership.Active("com.samsung.android.galaxycontinuity").permitsCapture(host,
+            initialStartup = true, streamRequested = true))
+    }
+
     @Test fun recognizesRealIdleDump() {
         assertSame(CaptureOwnership.None, CaptureOwnership.parse("MEDIA PROJECTION MANAGER (dumpsys media_projection)\nMedia Projection: \nnull\n"))
     }

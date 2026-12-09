@@ -8,6 +8,7 @@
 #include "httpcommon.h"
 #include "process.h"
 #include "logging.h"
+#include "canvas_policy.h"
 #include "platform/common.h"
 #include "crypto.h"
 #include <boost/property_tree/json_parser.hpp>
@@ -79,6 +80,34 @@ int bitrate_mode(const std::string& encoder,const std::string& mime) {
     java.env->DeleteLocalRef(name);java.env->DeleteLocalRef(type);
     if(java.env->ExceptionCheck()){java.env->ExceptionClear();return 1;}
     return mode==2?2:1;
+}
+std::vector<std::pair<int,int>> encoder_canvases(const std::string& encoder,const std::string& mime,int width,int height,int fps) {
+    const std::vector<std::pair<int,int>> fallback{sunshine_android::even_canvas(width,height)};
+    Jvm java;
+    if(!java.env || !bridge)return fallback;
+    auto method=java.env->GetStaticMethodID(bridge,"getEncoderCanvases","(Ljava/lang/String;Ljava/lang/String;III)[I");
+    if(!method) { java.env->ExceptionClear();return fallback; }
+    auto name=java.env->NewStringUTF(encoder.c_str());
+    auto type=name?java.env->NewStringUTF(mime.c_str()):nullptr;
+    if(!name || !type) {
+        if(name)java.env->DeleteLocalRef(name);
+        if(java.env->ExceptionCheck())java.env->ExceptionClear();
+        return fallback;
+    }
+    auto result=(jintArray)java.env->CallStaticObjectMethod(bridge,method,name,type,width,height,fps);
+    java.env->DeleteLocalRef(name);
+    java.env->DeleteLocalRef(type);
+    if(java.env->ExceptionCheck()) { java.env->ExceptionClear();return fallback; }
+    if(!result)return fallback;
+    std::vector<jint> dimensions(java.env->GetArrayLength(result));
+    if(!dimensions.empty())java.env->GetIntArrayRegion(result,0,dimensions.size(),dimensions.data());
+    java.env->DeleteLocalRef(result);
+    if(java.env->ExceptionCheck()) { java.env->ExceptionClear();return fallback; }
+    std::vector<std::pair<int,int>> sizes;
+    for(size_t i=0;i+1<dimensions.size();i+=2) {
+        if(dimensions[i]>0 && dimensions[i+1]>0)sizes.emplace_back(dimensions[i],dimensions[i+1]);
+    }
+    return sizes;
 }
 void server_uuid(const std::string& uuid) {
     Jvm java;if(!java.env)return;

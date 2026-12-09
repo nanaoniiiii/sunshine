@@ -1,10 +1,16 @@
 package com.alkaidlab.sunshine.service
 
-/** Incomplete privileged observations must not authorize automatic take-over. */
+/** Reports the active projection when Android lets the shell inspect it. */
 sealed class CaptureOwnership {
     object None : CaptureOwnership()
     object Unknown : CaptureOwnership()
     data class Active(val packageName: String) : CaptureOwnership()
+
+    fun permitsCapture(packageName: String, initialStartup: Boolean, streamRequested: Boolean): Boolean = when (this) {
+        None -> true
+        Unknown -> initialStartup || streamRequested
+        is Active -> this.packageName == packageName
+    }
     companion object {
         fun parse(dump: String?): CaptureOwnership {
             if (dump == null) return Unknown

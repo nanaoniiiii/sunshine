@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <vector>
 #include <boost/property_tree/ptree.hpp>
 #include <openssl/ssl.h>
 namespace android_host {
@@ -29,6 +31,7 @@ std::string app_catalog();
 void report_error(const std::string& error);
 int avc_profile(const std::string& encoder);
 int bitrate_mode(const std::string& encoder,const std::string& mime);
+std::vector<std::pair<int,int>> encoder_canvases(const std::string& encoder,const std::string& mime,int width,int height,int fps);
 void stream_started(JNIEnv* env,int width,int height,int fps,int audio_ms,jobject surface,int app_id,const std::string& client_id,const std::string& client_address);
 void stream_stopped(JNIEnv* env);
 bool stream_paused();

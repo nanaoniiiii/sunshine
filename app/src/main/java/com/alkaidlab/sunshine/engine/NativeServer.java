@@ -79,6 +79,10 @@ public final class NativeServer {
     public static boolean resizeVirtualDisplay(int width, int height, Surface surface) {
         return SunshineEngineBridge.streamResized(width, height, surface);
     }
+    public static int[] getEncoderCanvases(String encoderName, String mime, int width, int height, int fps) {
+        return com.alkaidlab.sunshine.service.EncoderCapabilities.canvases(encoderName, mime, width, height, fps);
+    }
+
     public static void showEncoderError(String message) { SunshineEngineBridge.encoderError(message); }
     public static void onClientPaired(String client) { SunshineEngineBridge.clientDiscovered(client); }
     public static void onServerUuid(String uuid) { SunshineEngineBridge.serverUuid(uuid); }

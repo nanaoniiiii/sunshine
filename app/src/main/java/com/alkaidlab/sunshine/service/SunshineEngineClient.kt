@@ -7,10 +7,13 @@ import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.RemoteException
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.Surface
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -26,6 +29,13 @@ class SunshineEngineClient(private val context: Context) {
     @Volatile private var engine: ISunshineEngine? = null
     private var connection: ServiceConnection? = null
     private var recovery: Runnable? = null
+    private var bindTimeout: Runnable? = null
+    private val reconnect = Runnable { bindEngine() }
+    private var failedAttempts = 0
+    private var readySince = 0L
+    private var hasConnected = false
+    private var waitingForCooling = false
+    private val power by lazy { context.getSystemService(PowerManager::class.java) }
     private var serverName = ""
     private var certPath = ""
     private var keyPath = ""
@@ -47,6 +57,12 @@ class SunshineEngineClient(private val context: Context) {
 
     private fun bindEngine() {
         if (!enabled || connection != null) return
+        if (HostRecoveryPolicy.waitForCooling(power.currentThermalStatus)) {
+            if (!waitingForCooling) SunshineLogManager.log("RECOVERY", "设备温度过高，降温后自动重连串流引擎")
+            waitingForCooling = true
+            scheduleBind(5000)
+            return
+        }
         val epoch = ++generation
         val runtime = SunshineRuntimeManager.getInstance()
         val host = object : ISunshineEngineHost.Stub() {
@@ -85,10 +101,9 @@ class SunshineEngineClient(private val context: Context) {
                 synchronized(runtime) { if (current()) runtime.setServerUuid(uuid) }
             }
             override fun encoderError(error: String) {
-                if (current()) {
-                    runtime.reportEncoderError(error)
-                    mainHandler.post { if (current() && !runtime.isStreaming.value) scheduleRecovery() }
-                }
+                // Codec errors belong to the affected stream. A native
+                // process exit is recovered separately by onServiceDisconnected.
+                if (current()) runtime.reportEncoderError(error)
             }
             override fun remoteInput() { if (current()) runtime.onRemoteInput() }
             override fun motionEvent(event: MotionEvent) {
@@ -130,11 +145,19 @@ class SunshineEngineClient(private val context: Context) {
                         remote.configureCanvas(capture[0], capture[1], rotation.follow,
                             rotation.compatibility, runtime.sourceDisplayId, sourceFrameLimit(runtime), runtime.streamDisplayMode.value == StreamDisplayMode.DEFAULT)
                         remote.start(host, serverName, certPath, keyPath, statePath, runtime.hevcEnabled)
-                        synchronized(runtime) {
-                            if (enabled && generation == epoch) runtime.setEngineReady(true)
+                        mainHandler.post {
+                            if (!enabled || generation != epoch) return@post
+                            cancelBindTimeout()
+                            readySince = SystemClock.elapsedRealtime()
+                            runtime.setEngineReady(true)
+                            if (hasConnected || waitingForCooling) runtime.captureRecovery?.onEngineRecovered()
+                            hasConnected = true
+                            waitingForCooling = false
+                            SunshineLogManager.log("ENGINE", "Native engine connected (generation $epoch)")
                         }
-                        SunshineLogManager.log("ENGINE", "Native engine connected (generation $epoch)")
-                    } catch (e: RemoteException) {
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        SunshineLogManager.log("ENGINE_WARN", "Engine startup failed: ${error.javaClass.simpleName}: ${error.message}")
                         mainHandler.post { disconnected(epoch) }
                     }
                 }
@@ -144,14 +167,24 @@ class SunshineEngineClient(private val context: Context) {
             override fun onNullBinding(name: ComponentName) { disconnected(epoch) }
         }
         connection = newConnection
-        if (!context.bindService(Intent(context, SunshineEngineService::class.java), newConnection,
-                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)) {
+        bindTimeout = Runnable {
+            SunshineLogManager.log("ENGINE_WARN", "Engine connection timed out; trying a fresh binding")
+            disconnected(epoch)
+        }.also { mainHandler.postDelayed(it, 8000) }
+        try {
+            if (!context.bindService(Intent(context, SunshineEngineService::class.java), newConnection,
+                    Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)) {
+                disconnected(epoch)
+            }
+        } catch (error: RuntimeException) {
+            SunshineLogManager.log("ENGINE_WARN", "Engine bind failed: ${error.message}")
             disconnected(epoch)
         }
     }
 
     private fun disconnected(epoch: Long) {
         if (generation != epoch) return
+        cancelBindTimeout()
         val runtime = SunshineRuntimeManager.getInstance()
         com.alkaidlab.sunshine.controller.ControllerAdapter.releaseRemoteControllers()
         synchronized(runtime) {
@@ -162,7 +195,22 @@ class SunshineEngineClient(private val context: Context) {
         engine = null
         cancelRecovery()
         unbind()
-        if (enabled) mainHandler.postDelayed({ bindEngine() }, 300)
+        if (readySince != 0L && SystemClock.elapsedRealtime() - readySince >= 3000) failedAttempts = 0
+        readySince = 0L
+        if (enabled) {
+            scheduleBind(HostRecoveryPolicy.engineRetryDelay(failedAttempts))
+            failedAttempts = (failedAttempts + 1).coerceAtMost(5)
+        }
+    }
+
+    private fun scheduleBind(delayMs: Long) {
+        mainHandler.removeCallbacks(reconnect)
+        mainHandler.postDelayed(reconnect, delayMs)
+    }
+
+    private fun cancelBindTimeout() {
+        bindTimeout?.let { mainHandler.removeCallbacks(it) }
+        bindTimeout = null
     }
 
     private fun unbind() {
@@ -204,9 +252,13 @@ class SunshineEngineClient(private val context: Context) {
     fun setCaptureAuthorized(authorized: Boolean) {
         // Do not block the host main thread while the engine marshals its FGS
         // transition to its own main thread.
-        scope.launch { try { engine?.setCaptureAuthorized(authorized) } catch (e: RemoteException) {
-            SunshineLogManager.log("ENGINE_WARN", "Capture foreground sync failed: ${e.message}")
-        } }
+        scope.launch {
+            try { engine?.setCaptureAuthorized(authorized) }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                SunshineLogManager.log("ENGINE_WARN", "Capture foreground sync failed: ${error.message}")
+            }
+        }
     }
 
     fun startAudio(samplesPerPacket: Int) {
@@ -257,6 +309,7 @@ class SunshineEngineClient(private val context: Context) {
         closed = true
         enabled = false
         ++generation
+        cancelBindTimeout()
         cancelRecovery()
         mainHandler.removeCallbacksAndMessages(null)
         try { engine?.shutdown() } catch (_: RemoteException) {}

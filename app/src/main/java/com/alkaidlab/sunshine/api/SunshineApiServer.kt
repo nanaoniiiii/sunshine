@@ -384,7 +384,7 @@ class SunshineApiServer(
                 val uuid = item["uuid"]?.toString() ?: ""
                 ClientItem(name = name, uuid = uuid, active = runtime.isClientActive(uuid))
             } else null
-        }
+        }.distinctBy(ClientItem::uuid)
         return jsonResponse(ClientsResponse("true", clients))
     }
 

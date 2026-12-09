@@ -69,6 +69,18 @@ class SunshineApiServerStateTest {
         assertEquals(NanoHTTPD.Response.Status.OK, it.status)
     }
 
+    @Test fun repeatedPairingIdsProduceOneClientRowWithoutRemovingCertificates() {
+        val withDuplicate = """{"root":{"named_devices":[
+            {"uuid":"a","name":"A","cert":"test-a"},
+            {"uuid":"a","name":"A second certificate","cert":"test-a2"},
+            {"uuid":"b","name":"B","cert":"test-b"}]}}"""
+        state.writeText(withDuplicate)
+        val rows = list().getAsJsonArray("named_certs")
+        assertEquals(listOf("a", "b"), rows.map { it.asJsonObject.get("uuid").asString })
+        assertEquals("A", rows[0].asJsonObject.get("name").asString)
+        assertEquals(withDuplicate, state.readText())
+    }
+
     @Test fun concurrentReadRenameAndUnpairPreserveBothUpdates() {
         list() // Initialize the benign runtime before concurrent request timing.
         val pool = Executors.newFixedThreadPool(4)

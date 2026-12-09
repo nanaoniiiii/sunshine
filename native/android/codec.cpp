@@ -144,67 +144,83 @@ void capture(safe::mail_t mail,config_t config,void* channel) {
     if(selection.first.empty()||selection.first=="auto") { options.push_back("");options.insert(options.end(),selection.second.begin(),selection.second.end()); }
     else options.push_back(selection.first);
     int attempts=0,selected_rate_mode=1;
-    auto canvas=canvas_for(config.width,config.height);
+    auto requested_canvas=canvas_for(config.width,config.height);
+    auto canvas=requested_canvas;
+    std::string selected_encoder;
     auto start_codec=[&]() {
-    for(const auto& candidate:options) {
-      for(int rate_attempt=0;rate_attempt<2;++rate_attempt) {
-        ++attempts;
-        codec=candidate.empty()?AMediaCodec_createEncoderByType(mime):AMediaCodec_createCodecByName(candidate.c_str());
-        if(!codec)break;
-        std::string actual_name;
-        char* component_name=nullptr;
-        if(AMediaCodec_getName(codec,&component_name)==AMEDIA_OK&&component_name) {
-            actual_name=component_name;AMediaCodec_releaseName(codec,component_name);
-        }
-        int preferred_mode=android_host::bitrate_mode(actual_name,mime);
-        int rate_mode=rate_attempt?1:preferred_mode;
-        auto format=AMediaFormat_new();
-        AMediaFormat_setString(format,"mime",mime);
-        AMediaFormat_setInt32(format,"width",canvas.first);
-        AMediaFormat_setInt32(format,"height",canvas.second);
-        AMediaFormat_setInt32(format,"bitrate",bitrate*1000);
-        AMediaFormat_setInt32(format,"frame-rate",fps);
-        // Resource planning must reflect a realtime stream, rather than the
-        // default best-effort workload when multiple codecs share the device.
-        AMediaFormat_setInt32(format,"priority",0);
-        AMediaFormat_setFloat(format,"operating-rate",float(fps));
-        AMediaFormat_setInt32(format,"latency",1);
-        // Match Sunshine's on-demand IDR model. A periodic full-resolution IDR
-        // is a multi-megabyte burst on high-entropy content, even on a healthy
-        // connection. Startup, decoder recovery and explicit requests still
-        // generate keyframes through the existing request-sync path.
-        AMediaFormat_setInt32(format,"i-frame-interval",-1);
-        AMediaFormat_setInt32(format,"color-format",0x7f000789);
-        AMediaFormat_setInt32(format,"color-standard",1);
-        AMediaFormat_setInt32(format,"color-range",2);
-        AMediaFormat_setInt32(format,"color-transfer",3);
-        AMediaFormat_setInt32(format,"bitrate-mode",rate_mode);
-        AMediaFormat_setInt32(format,"max-bframes",0);
-        if(!hevc) {
-            char* encoder_name=nullptr;
-            if(AMediaCodec_getName(codec,&encoder_name)==AMEDIA_OK&&encoder_name) {
-                int profile=android_host::avc_profile(encoder_name);
-                if(profile)AMediaFormat_setInt32(format,"profile",profile);
-                AMediaCodec_releaseName(codec,encoder_name);
+        std::string default_encoder;
+        for(const auto& candidate:options) {
+            if(!candidate.empty() && candidate==default_encoder)continue;
+            auto open_codec=[&]() {
+                return candidate.empty()?AMediaCodec_createEncoderByType(mime):AMediaCodec_createCodecByName(candidate.c_str());
+            };
+            codec=open_codec();
+            if(!codec)continue;
+            std::string actual_name=candidate;
+            char* component_name=nullptr;
+            if(AMediaCodec_getName(codec,&component_name)==AMEDIA_OK&&component_name) {
+                actual_name=component_name;
+                AMediaCodec_releaseName(codec,component_name);
             }
+            if(candidate.empty())default_encoder=actual_name;
+            const auto sizes=android_host::encoder_canvases(actual_name,mime,requested_canvas.first,requested_canvas.second,fps);
+            const int preferred_mode=android_host::bitrate_mode(actual_name,mime);
+            const int profile=hevc?0:android_host::avc_profile(actual_name);
+            for(const auto& size:sizes) {
+                for(int rate_attempt=0;rate_attempt<(preferred_mode==2?2:1);++rate_attempt) {
+                    ++attempts;
+                    if(!codec)codec=open_codec();
+                    if(!codec)break;
+                    const int rate_mode=rate_attempt?1:preferred_mode;
+                    auto format=AMediaFormat_new();
+                    if(!format){AMediaCodec_delete(codec);codec=nullptr;return false;}
+                    AMediaFormat_setString(format,"mime",mime);
+                    AMediaFormat_setInt32(format,"width",size.first);
+                    AMediaFormat_setInt32(format,"height",size.second);
+                    AMediaFormat_setInt32(format,"bitrate",bitrate*1000);
+                    AMediaFormat_setInt32(format,"frame-rate",fps);
+                    // Treat streaming as realtime and leave keyframes on demand.
+                    AMediaFormat_setInt32(format,"priority",0);
+                    AMediaFormat_setFloat(format,"operating-rate",float(fps));
+                    AMediaFormat_setInt32(format,"latency",1);
+                    AMediaFormat_setInt32(format,"i-frame-interval",-1);
+                    AMediaFormat_setInt32(format,"color-format",0x7f000789);
+                    AMediaFormat_setInt32(format,"color-standard",1);
+                    AMediaFormat_setInt32(format,"color-range",2);
+                    AMediaFormat_setInt32(format,"color-transfer",3);
+                    AMediaFormat_setInt32(format,"bitrate-mode",rate_mode);
+                    AMediaFormat_setInt32(format,"max-bframes",0);
+                    if(profile)AMediaFormat_setInt32(format,"profile",profile);
+                    auto result=AMediaCodec_configure(codec,format,nullptr,nullptr,AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+                    AMediaFormat_delete(format);
+                    if(result==AMEDIA_OK)result=AMediaCodec_createInputSurface(codec,&window);
+                    if(result==AMEDIA_OK)result=AMediaCodec_start(codec);
+                    if(result==AMEDIA_OK) {
+                        canvas=size;
+                        selected_rate_mode=rate_mode;
+                        selected_encoder=actual_name;
+                        return true;
+                    }
+                    BOOST_LOG(warning)<<actual_name<<" failed for "<<size.first<<'x'<<size.second<<" @ "<<fps<<" fps: "<<result;
+                    if(window){ANativeWindow_release(window);window=nullptr;}
+                    AMediaCodec_delete(codec);
+                    codec=nullptr;
+                }
+            }
+            if(codec){AMediaCodec_delete(codec);codec=nullptr;}
         }
-        auto result=AMediaCodec_configure(codec,format,nullptr,nullptr,AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
-        AMediaFormat_delete(format);
-        if(result==AMEDIA_OK)result=AMediaCodec_createInputSurface(codec,&window);
-        if(result==AMEDIA_OK)result=AMediaCodec_start(codec);
-        if(result==AMEDIA_OK){selected_rate_mode=rate_mode;return true;}
-        if(window){ANativeWindow_release(window);window=nullptr;}
-        AMediaCodec_delete(codec);codec=nullptr;
-        if(preferred_mode!=2)break;
-      }
-    }
-    return false;
+        return false;
     };
     auto release_codec=[&]() {
         if(codec){AMediaCodec_stop(codec);AMediaCodec_delete(codec);codec=nullptr;}
         if(window){ANativeWindow_release(window);window=nullptr;}
     };
-    if(!start_codec()){android_host::report_error("无法启动所选硬件编码器，请切换编码器");mail->event<bool>(mail::shutdown)->raise(true);return;}
+    if(!start_codec()){
+        android_host::report_error("所选编码器无法处理 " + std::to_string(config.width) + "×" + std::to_string(config.height)
+            + " @ " + std::to_string(fps) + " fps，请调整分辨率、帧率或编码器");
+        mail->event<bool>(mail::shutdown)->raise(true);
+        return;
+    }
     jobject surface=ANativeWindow_toSurface(java.env,window);
     if(!surface){AMediaCodec_stop(codec);AMediaCodec_delete(codec);ANativeWindow_release(window);return;}
     auto stats=std::make_shared<VideoSession>();
@@ -215,8 +231,7 @@ void capture(safe::mail_t mail,config_t config,void* channel) {
     stats->canvas_width=canvas.first;stats->canvas_height=canvas.second;
     stats->requested_width=config.width;stats->requested_height=config.height;
     stats->network.initialize(config.bitrate,config::stream.fec_percentage);
-    char* codec_name=nullptr;
-    if(AMediaCodec_getName(codec,&codec_name)==AMEDIA_OK&&codec_name){stats->encoder=codec_name;AMediaCodec_releaseName(codec,codec_name);}
+    stats->encoder=selected_encoder;
     auto shutdown=mail->event<bool>(mail::shutdown);
     stats->disconnect=[shutdown]{shutdown->raise(true);};
     register_video(stats);
@@ -235,20 +250,20 @@ void capture(safe::mail_t mail,config_t config,void* channel) {
     while(!shutdown->peek()&&!android_host::stopping) {
         auto next_canvas=canvas_for(config.width,config.height);
         auto next_fps=fps_for(config.framerate);
-        if(next_canvas!=canvas||next_fps!=fps) {
-            bool geometry_changed=next_canvas!=canvas;
+        if(next_canvas!=requested_canvas||next_fps!=fps) {
+            auto previous_canvas=canvas;
             // Detach EGL synchronously before the owning thread stops its codec.
             // This changes only the surface; session, audio and RTP numbering survive.
             if(!android_host::stream_paused())break;
             java.env->DeleteLocalRef(surface);surface=nullptr;
             release_codec();packets.invalidate(channel);configuration.clear();
-            canvas=next_canvas;fps=next_fps;
+            requested_canvas=next_canvas;fps=next_fps;
             {std::lock_guard lock(video_mutex);bitrate=stats->applied;}
             if(!start_codec()) {android_host::report_error("显示参数变化后无法重新启动编码器，请切换编码器");shutdown->raise(true);break;}
             surface=ANativeWindow_toSurface(java.env,window);
             if(!surface||!android_host::stream_resized(java.env,canvas.first,canvas.second,surface)) {shutdown->raise(true);break;}
             update_input();
-            {std::lock_guard lock(video_mutex);stats->canvas_width=canvas.first;stats->canvas_height=canvas.second;stats->canvas_reconfigurations+=geometry_changed;++stats->encoder_reconfigurations;stats->configured_fps=fps;stats->encoder_attempts=attempts;stats->bitrate_mode=selected_rate_mode;}
+            {std::lock_guard lock(video_mutex);stats->canvas_width=canvas.first;stats->canvas_height=canvas.second;stats->canvas_reconfigurations+=(canvas!=previous_canvas);++stats->encoder_reconfigurations;stats->configured_fps=fps;stats->encoder_attempts=attempts;stats->bitrate_mode=selected_rate_mode;stats->encoder=selected_encoder;}
         }
         auto command=take_video_command(stats);
         if(command.bitrate) {
@@ -277,7 +292,13 @@ void capture(safe::mail_t mail,config_t config,void* channel) {
                     configuration.insert(configuration.end(),(uint8_t*)data,(uint8_t*)data+size);
             }AMediaFormat_delete(format);continue;
         }
-        if(buffer<0)continue;
+        if(buffer==AMEDIACODEC_INFO_TRY_AGAIN_LATER||buffer==AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)continue;
+        if(buffer<0) {
+            BOOST_LOG(error)<<"Encoder stopped producing video: "<<buffer;
+            android_host::report_error("编码器运行中止，请重新连接串流");
+            shutdown->raise(true);
+            break;
+        }
         size_t capacity=0;auto data=AMediaCodec_getOutputBuffer(codec,buffer,&capacity);
         bool valid=data&&info.offset>=0&&info.size>=0&&size_t(info.offset)<=capacity&&size_t(info.size)<=capacity-size_t(info.offset);
         if(valid&&info.size>0) {

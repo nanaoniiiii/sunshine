@@ -38,6 +38,7 @@ import javax.jmdns.ServiceInfo
 import java.io.File
 import java.net.InetAddress
 import java.net.NetworkInterface
+import kotlin.coroutines.coroutineContext
 
 class SunshineService : Service() {
 
@@ -291,19 +292,15 @@ class SunshineService : Service() {
                 val identity = HostIdentityFiles.prepare(filesDir)
                 val stateFile = File(filesDir, "sunshine_state.json")
 
-                // 2. Start Embedded REST API Server on port 47990
-                ensureActive()
-                val generation = management.begin() ?: return@launch
-                if (!management.install(generation, { SunshineApiServer(this@SunshineService, 47990) }, { it.start() })) return@launch
-                SunshineLogManager.log("HTTP_SERVER", "Local management API listening on http://127.0.0.1:47990")
-
-                // 3. Configure Native Sunshine Engine from sunshine.conf
+                // A stale management socket after a stop must not prevent the
+                // streaming engine from coming back on its GameStream ports.
                 SunshineRuntimeManager.getInstance().reloadConfig(this@SunshineService)
                 val serverName = "Sunshine-${Build.MANUFACTURER}-${Build.MODEL}"
                 // Discovery may wait on multicast for seconds at boot. It must
                 // never gate engine startup or capture readiness.
                 ensureActive()
                 engineClient.start(serverName, identity.certificate.absolutePath, identity.privateKey.absolutePath, stateFile.absolutePath)
+                serviceScope.launch { startManagement() }
                 discoveryChanges.trySend(Unit)
 
             } catch (e: CancellationException) {
@@ -312,6 +309,23 @@ class SunshineService : Service() {
                 SunshineLogManager.log("INIT_ERR", "Error initializing SunshineService: ${e.message}")
                 if (serviceScope.isActive) stopSelf()
             }
+        }
+    }
+
+    private suspend fun startManagement() {
+        repeat(4) { attempt ->
+            coroutineContext.ensureActive()
+            val generation = management.begin() ?: return
+            try {
+                if (management.install(generation, { SunshineApiServer(this, 47990) }, { it.start() })) {
+                    SunshineLogManager.log("HTTP_SERVER", "Local management API listening on http://127.0.0.1:47990")
+                }
+                return
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                SunshineLogManager.log("HTTP_SERVER_ERR", "Management start failed (${attempt + 1}/4): ${error.message}")
+            }
+            if (attempt < 3) delay(1000L shl attempt)
         }
     }
 

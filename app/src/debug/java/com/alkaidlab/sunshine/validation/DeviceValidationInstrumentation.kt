@@ -9,6 +9,9 @@ import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.os.Bundle
 import android.os.Build
 import android.os.Handler
@@ -24,11 +27,16 @@ import com.alkaidlab.sunshine.api.SunshineApiClient
 import com.alkaidlab.sunshine.service.HostIdentityFiles
 import com.alkaidlab.sunshine.service.SunshineFrameDispatcher
 import com.alkaidlab.sunshine.service.SunshineService
+import com.alkaidlab.sunshine.service.BootCaptureBootstrap
+import com.alkaidlab.sunshine.service.EncoderCapabilities
+import com.alkaidlab.sunshine.service.ServiceStartupSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.json.JSONArray
 import java.nio.file.Files
@@ -81,6 +89,8 @@ class DeviceValidationInstrumentation : Instrumentation() {
                 when (val operation = options.getString("operation", "display")) {
                     "identity" -> validateHostIdentity(report)
                     "capture-resize" -> validateCaptureResize(report)
+                    "capture-recovery" -> validateCaptureRecovery(report)
+                    "encoder-geometry" -> validateEncoderGeometry(report)
                     "management" -> validateManagement(report)
                     "display" -> validateDisplay(report)
                     else -> error("Unknown validation operation: $operation")
@@ -95,6 +105,86 @@ class DeviceValidationInstrumentation : Instrumentation() {
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_CANCELED, result)
         } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    private fun validateEncoderGeometry(report: JSONObject) {
+        val samples = listOf(1125 to 2436, 1179 to 2557, 1081 to 2401, 2436 to 1125, 3441 to 1441, 1920 to 1080)
+        val results = JSONArray()
+        for (mime in listOf("video/avc", "video/hevc")) {
+            val encoder = EncoderCapabilities.encoders.firstOrNull {
+                it.mime == mime && it.hardware && it.maxWidth >= 2400 && it.maxHeight >= 2400
+            } ?: continue
+            for ((width, height) in samples) {
+                stage("${encoder.name} ${width}x$height")
+                val candidates = EncoderCapabilities.canvases(encoder.name, mime, width, height, 60).toList().chunked(2)
+                val accepted = candidates.firstOrNull { (w, h) ->
+                    val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                        setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+                        setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    }
+                    val codec = MediaCodec.createByCodecName(encoder.name)
+                    var surface: Surface? = null
+                    try {
+                        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        surface = codec.createInputSurface()
+                        codec.start()
+                        codec.stop()
+                        true
+                    } catch (_: RuntimeException) { false }
+                    finally {
+                        surface?.release()
+                        codec.release()
+                    }
+                } ?: error("${encoder.name} rejected the ${width}x$height candidates")
+                check((width > height) == (accepted[0] > accepted[1])) { "The encoder canvas was rotated" }
+                results.put(JSONObject().put("mime", mime).put("encoder", encoder.name)
+                    .put("requested", "${width}x$height").put("accepted", "${accepted[0]}x${accepted[1]}"))
+            }
+        }
+        check(results.length() >= samples.size) { "No qualifying hardware encoder was tested" }
+        report.put("geometryResults", results)
+    }
+
+    private suspend fun validateCaptureRecovery(report: JSONObject) {
+        val context = targetContext.applicationContext
+        val runtime = SunshineRuntimeManager.getInstance()
+        check(ServiceStartupSettings.read(context).instantConnect) { "The phone's instant connection option must already be enabled" }
+        check(BootCaptureBootstrap.authorized(context)) { "The phone must already have a persistent capture grant" }
+        stage("start-existing-host-profile")
+        runOnMainSync { SunshineService.start(context, automaticCapture = true) }
+        withTimeout(25000) {
+            runtime.engineReady.first { it }
+            while (runtime.getMediaProjection() == null) delay(100)
+        }
+        check(!runtime.isStreaming.value) { "Disconnect the test stream before validating recovery" }
+
+        stage("expire-only-the-capture-session")
+        val original = checkNotNull(runtime.getMediaProjection())
+        runOnMainSync { original.stop() }
+        withTimeout(5000) { while (runtime.getMediaProjection() != null) delay(100) }
+        check(BootCaptureBootstrap.authorized(context)) { "Stopping a capture unexpectedly revoked the app grant" }
+
+        stage("recover-on-the-stream-worker")
+        check(runtime.captureRecovery?.ensureForStream() == true) { "The stream request could not acquire fresh capture" }
+        check(runtime.getMediaProjection() != null && runtime.getMediaProjection() !== original)
+        report.put("captureRecoveredWithoutOpeningSunshine", true)
+
+        stage("replace-an-idle-engine-without-a-device-reboot")
+        coroutineScope {
+            val waitForLoss = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                withTimeout(12000) { runtime.engineReady.first { !it } }
+            }
+            runOnMainSync { runtime.triggerAutoRecovery() }
+            waitForLoss.await()
+        }
+        withTimeout(18000) {
+            runtime.engineReady.first { it }
+            while (runtime.getMediaProjection() == null) delay(100)
+        }
+        check(BootCaptureBootstrap.authorized(context))
+        report.put("idleEngineRebound", true).put("captureReadyAfterEngineRestart", true)
     }
 
     private suspend fun validateCaptureResize(report: JSONObject) {

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -18,9 +19,10 @@ import kotlinx.coroutines.flow.first
 
 /** Requests coalesce; foreign recording is observed, never stopped or repeatedly replaced. */
 class BootCaptureBootstrap(private val context: Context, private val scope: CoroutineScope) {
-    private enum class Reason { STARTUP, STREAM, FOREIGN_CAPTURE_ENDED }
+    private enum class Reason { STARTUP, STREAM, ENGINE_RECOVERY, FOREIGN_CAPTURE_ENDED }
     private var request: Deferred<Boolean>? = null // Main dispatcher only.
     private var foreignWatcher: Job? = null
+    private var streamRequested = false
     private var retryAfter = 0L
 
     companion object {
@@ -65,18 +67,47 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         CaptureOwnership.parse(PrivilegedShell.run(arrayOf("dumpsys", "media_projection"), timeoutMs = 1200))
     }
 
+    private fun samsungMirroringActive(): Boolean {
+        if (!Build.MANUFACTURER.equals("Samsung", ignoreCase = true)) return false
+        return listOf("ltw_smartview_connected", "samsungflow_smartview_connected").any { setting ->
+            try { Settings.System.getInt(context.contentResolver, setting, 0) != 0 }
+            catch (_: SecurityException) { false }
+        }
+    }
+
+    private suspend fun resolveOwner(reason: Reason): CaptureOwnership {
+        val initial = owner()
+        if (initial !== CaptureOwnership.Unknown || reason == Reason.STARTUP) return initial
+        // Shizuku and its shell may still be starting when the host comes back.
+        return withTimeoutOrNull(2400) {
+            var current = initial
+            while (current === CaptureOwnership.Unknown) {
+                delay(250)
+                current = owner()
+            }
+            current
+        } ?: CaptureOwnership.Unknown
+    }
+
     fun prepare(onFinished: () -> Unit = {}) {
         scope.launch(Dispatchers.Main.immediate) {
             try { acquire(Reason.STARTUP) } finally { onFinished() }
         }
     }
 
+    fun onEngineRecovered() {
+        scope.launch(Dispatchers.Main.immediate) {
+            if (runtime().getMediaProjection() == null) acquire(Reason.ENGINE_RECOVERY)
+        }
+    }
+
     /** Runs on the native launch Binder worker, without holding the runtime lock. */
-    fun ensureForStream(): Boolean {
+    fun ensureForStream(explicitRequest: Boolean = true): Boolean {
         if (runtime().getMediaProjection() != null) return true
         if (!enabled() || Looper.myLooper() == Looper.getMainLooper()) return false
         return try {
-            runBlocking { withTimeout(10000) { withContext(Dispatchers.Main) { acquire(Reason.STREAM) } } }
+            val reason = if (explicitRequest) Reason.STREAM else Reason.ENGINE_RECOVERY
+            runBlocking { withTimeout(10000) { withContext(Dispatchers.Main) { acquire(reason) } } }
         } catch (_: Exception) { false }
     }
 
@@ -87,22 +118,30 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         }
         if (!enabled()) return false
         val existing = request
-        if (existing?.isActive == true) return existing.await()
+        if (existing?.isActive == true) {
+            if (reason == Reason.STREAM) streamRequested = true
+            return existing.await()
+        }
         if (SystemClock.elapsedRealtime() < retryAfter) return false
+        streamRequested = reason == Reason.STREAM
         val next = scope.async(Dispatchers.Main.immediate) { attempt(reason) }
         request = next
         return next.await()
     }
 
     private suspend fun attempt(reason: Reason): Boolean {
-        if (!authorized(context) || !Settings.canDrawOverlays(context)) {
-            report("服务已运行，开机即连需要重新完成后台录屏授权")
-            return false
-        }
         pending = true
         try {
+            if (!authorized(context) || !Settings.canDrawOverlays(context)) {
+                report("服务已运行，开机即连需要重新完成后台录屏授权")
+                return false
+            }
             return withTimeout(if (reason == Reason.STARTUP) 60000L else 8000L) {
                 runtime().engineReady.first { it }
+                if (HostRecoveryPolicy.waitForCooling(context.getSystemService(PowerManager::class.java).currentThermalStatus)) {
+                    report("设备温度过高，降温后可重新恢复录屏")
+                    return@withTimeout false
+                }
                 val keyguard = context.getSystemService(KeyguardManager::class.java)
                 if (reason != Reason.STARTUP && keyguard.isDeviceLocked) {
                     report("设备已锁定，解锁后可自动恢复录屏")
@@ -110,16 +149,17 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
                 }
                 while (keyguard.isDeviceLocked) delay(500)
                 if (!enabled()) return@withTimeout false
-                val current = owner()
-                if (current is CaptureOwnership.Active && current.packageName != context.packageName) {
+                val current = resolveOwner(reason)
+                if (samsungMirroringActive() || current is CaptureOwnership.Active && current.packageName != context.packageName) {
                     report("其他投屏工具正在录屏，等待其结束后恢复")
                     watchForeignCapture()
                     return@withTimeout false
                 }
-                // Shizuku may not yet run at cold boot. Only that configured
-                // initial attempt can proceed without a privileged owner query.
-                if (current === CaptureOwnership.Unknown && reason != Reason.STARTUP) {
-                    report("无法确认录屏占用，等待 Shizuku 恢复后重试串流")
+                // A paired client's launch is an explicit request to use the
+                // saved AppOps grant. An unattended engine retry still waits
+                // for a known owner when Shizuku cannot inspect it.
+                if (!current.permitsCapture(context.packageName, reason == Reason.STARTUP, streamRequested)) {
+                    report("暂时无法确认录屏占用，连接 Moonlight 时会重试")
                     return@withTimeout false
                 }
                 if (runtime().getMediaProjection() == null) {
@@ -137,15 +177,20 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
             retryAfter = SystemClock.elapsedRealtime() + 5000
             report("服务仍在运行，后台录屏暂未恢复：${error.javaClass.simpleName}")
             return false
-        } finally { pending = false }
+        } finally {
+            streamRequested = false
+            pending = false
+        }
     }
 
     fun onCaptureLost() {
         scope.launch(Dispatchers.Main) {
             if (!enabled()) return@launch
             report("录屏会话已结束，下次串流时自动重新申请")
-            // An explicit system Stop must not cause a capture-restart loop.
-            if (owner() is CaptureOwnership.Active) watchForeignCapture()
+            val current = owner()
+            if (samsungMirroringActive() || current is CaptureOwnership.Active && current.packageName != context.packageName) {
+                watchForeignCapture()
+            }
         }
     }
 
@@ -154,6 +199,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         foreignWatcher = scope.launch(Dispatchers.Main) {
             while (enabled() && runtime().getMediaProjection() == null) {
                 delay(2000)
+                if (samsungMirroringActive()) continue
                 when (val current = owner()) {
                     CaptureOwnership.None -> {
                         acquire(Reason.FOREIGN_CAPTURE_ENDED)
