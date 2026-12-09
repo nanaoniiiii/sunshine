@@ -37,3 +37,11 @@ Galaxy S20（SM-G9810，Android 13）的硬件 H.264 和 HEVC 编码器各验证
 | universal | 10808909 | `ea1f1d10d9e129a281789ca25f372ca4aec5365cb0aaa15f3e4cb9151b3b1737` |
 
 三个安装包的签名与上一公开版本一致。通用包与 Galaxy S20 上已安装验证的 APK 逐字节一致。
+
+## GitHub、官网与应用内更新
+
+发布源码为 [`bc6e6df`](https://github.com/nanaoniiiii/sunshine/commit/bc6e6df8dcf98afbf130e9f4c250c6ea242060a4)。[GitHub Release](https://github.com/nanaoniiiii/sunshine/releases/tag/v2026.12.10.2) 已设为最新正式版，三个 APK 和 `SHA256SUMS.txt` 的 GitHub 文件摘要与上传前一致。
+
+[官网同步运行 48389631682](https://github.com/nanaoniiiii/sunshine/actions/runs/48389631682) 成功，签名发布接口确认已发布 `v2026.12.10.2`。[公开更新清单](https://nanaoni.tech/updates/latest.json) 对 `Sunshine-Android/v2026.11.11.1` 返回 `200`，推送模式为 `push`。用应用的版本判断逻辑读取这份清单，确认旧版能选择对应架构的安装包，当前版本被识别为已安装。
+
+三个官网下载别名均重定向到本版本。版本直链的 HEAD 请求返回 `200`，带 `If-Range` 的首 64 KiB 请求均返回 `206`，分段数据与本地安装包一致。官网三包完整下载后的大小和 SHA-256 均与上表一致。
