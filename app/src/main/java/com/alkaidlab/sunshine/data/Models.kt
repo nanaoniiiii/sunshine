@@ -105,7 +105,7 @@ data class RuntimeSession(
     @SerializedName("start_time") val startTime: Long,
     @Transient val surface: Surface? = null,
     @Transient val videoThreadId: Long = 0L,
-    @Transient val audioEnabled: Boolean = false,
+    @Transient val audioPacketDurationMs: Int = 10,
     @SerializedName("session_id") val sessionId: Long? = null,
     @SerializedName("app_id") val appId: Int = 1,
     @SerializedName("client_uuid") val clientUuid: String? = null,

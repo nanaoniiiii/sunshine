@@ -68,13 +68,13 @@ class SunshineEngineClient(private val context: Context) {
         val host = object : ISunshineEngineHost.Stub() {
             private fun current() = enabled && generation == epoch
             override fun streamStarted(threadId: Long, width: Int, height: Int, fps: Int,
-                                       packetDuration: Int, surface: Surface, audio: Boolean, appId: Int, clientId: String, clientAddress: String): IntArray {
+                                       packetDuration: Int, surface: Surface, appId: Int, clientId: String, clientAddress: String): IntArray {
                 // Moonlight /resume can bypass prepareApp. Recover before taking
                 // the runtime monitor so the main-thread consent result can run.
                 if (current() && runtime.getMediaProjection() == null) runtime.captureRecovery?.ensureForStream()
                 synchronized(runtime) {
                     if (!current()) { surface.release(); return intArrayOf(width, height) }
-                    runtime.onStreamStarted(width, height, fps, packetDuration, surface, audio, threadId, appId, clientId, clientAddress)
+                    runtime.onStreamStarted(width, height, fps, packetDuration, surface, threadId, appId, clientId, clientAddress)
                 }
                 mainHandler.post { if (current()) cancelRecovery() }
                 return runtime.getCaptureDimensions(width, height)

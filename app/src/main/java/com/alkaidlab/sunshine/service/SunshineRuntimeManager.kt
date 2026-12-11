@@ -6,6 +6,7 @@ import android.hardware.display.VirtualDisplay
 import android.hardware.display.DisplayManager
 import android.graphics.Point
 import android.view.Display
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
@@ -522,8 +523,10 @@ class SunshineRuntimeManager private constructor() {
         engineClient?.setCaptureAuthorized(projection != null)
         SunshineLogManager.log("MEDIA_PROJ", if (projection != null) "MediaProjection set" else "MediaProjection cleared")
         if (projection != null && activeSessions.isNotEmpty()) captureHandler.post {
-            activeSessions.toList().forEach { attachCurrentStreamSurface(it.videoThreadId, it.startTime) }
-            activeSessions.firstOrNull { it.audioEnabled }?.let { startAudioCapture() }
+            if (mediaProjection !== projection) return@post
+            val sessions = activeSessions.toList()
+            sessions.maxOfOrNull { it.audioPacketDurationMs }?.let { startAudioCapture(it) }
+            sessions.forEach { attachCurrentStreamSurface(it.videoThreadId, it.startTime) }
         }
     }
 
@@ -772,7 +775,8 @@ class SunshineRuntimeManager private constructor() {
 
     @Synchronized
     fun onStreamStarted(width: Int, height: Int, fps: Int, packetDuration: Int, surface: Surface,
-                        shouldSendAudio: Boolean, callerThreadId: Long, appId: Int = 1, clientId: String = "", clientAddress: String = "") {
+                        callerThreadId: Long, appId: Int = 1, clientId: String = "", clientAddress: String = "") {
+        val audioPacketDuration = packetDuration.takeIf { it in 1..100 } ?: 10
         val sessionIndex = activeSessions.size + 1
         reloadConfig()
         val peerIps = detectConnectedPeerIps()
@@ -788,7 +792,7 @@ class SunshineRuntimeManager private constructor() {
             }
         } catch (_: Exception) { null }
         val cName = pairedName ?: if (cIp != "127.0.0.1") "Moonlight ($cIp)" else "Moonlight Client #$sessionIndex"
-        SunshineLogManager.log("STREAM", "Stream started ($cName, tid=$callerThreadId): ${width}x$height @ ${fps}fps, packetDuration=${packetDuration}ms, audio=$shouldSendAudio")
+        SunshineLogManager.log("STREAM", "Stream started ($cName, tid=$callerThreadId): ${width}x$height @ ${fps}fps, audioPacketDuration=${audioPacketDuration}ms")
 
         lastWidth = width
         lastHeight = height
@@ -818,7 +822,7 @@ class SunshineRuntimeManager private constructor() {
             startTime = System.currentTimeMillis(),
             surface = surface,
             videoThreadId = callerThreadId,
-            audioEnabled = shouldSendAudio,
+            audioPacketDurationMs = audioPacketDuration,
             appId = appId, clientUuid = clientId.takeIf { it.isNotBlank() }, appName = selectedApp?.name
         )
         if (selectedApp?.singleApp == true && !selectedApp.cmd.isNullOrBlank()) ensureAppGuard()?.attach(callerThreadId, selectedApp.cmd)
@@ -830,16 +834,10 @@ class SunshineRuntimeManager private constructor() {
 
         // Codec rotation may replace the initial Surface before this task runs.
         captureHandler.post {
-            attachCurrentStreamSurface(callerThreadId, session.startTime)
             if (activeSessions.none { it.videoThreadId == callerThreadId && it.startTime == session.startTime }) return@post
+            startAudioCapture(session.audioPacketDurationMs)
+            attachCurrentStreamSurface(callerThreadId, session.startTime)
             displayModeChanges.trySend(Unit)
-
-            // Start Audio capture if requested
-            if (shouldSendAudio) {
-                startAudioCapture(packetDuration)
-            } else {
-                SunshineLogManager.log("AUDIO", "Client requested no audio")
-            }
         }
     }
 
@@ -917,8 +915,8 @@ class SunshineRuntimeManager private constructor() {
             streamStartTime = 0L
             restoreFullscreenIfIdle()
             // Preserve projection/display/recorder, but stop draining audio while idle.
+            pauseAudioCapture()
         }
-        if (activeSessions.none { it.audioEnabled }) pauseAudioCapture()
         _activeSessionsFlow.value = activeSessions.toList()
         _perfFlow.value = getPerfSnapshot()
         if (activeSessions.isNotEmpty()) displayModeChanges.trySend(Unit)
@@ -1310,17 +1308,17 @@ class SunshineRuntimeManager private constructor() {
         audioBuffer.clear()
     }
 
-    // Audio capture via AudioPlaybackCapture
+    // Use the OS playback loopback mix, which AOSP routes independently of physical output volume.
     @Synchronized
-    private fun startAudioCapture(packetDuration: Int = 10) {
+    private fun startAudioCapture(packetDuration: Int) {
+        if (activeSessions.isEmpty()) return
         val ctx = context ?: return
         if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO)
             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             SunshineLogManager.log("AUDIO_WARN", "Audio permission not granted; streaming video only")
             return
         }
-        val duration = packetDuration.takeIf { it in 1..100 } ?: 10
-        val samplesPerPacket = (duration * 48000) / 1000
+        val samplesPerPacket = (packetDuration * 48000) / 1000
         audioPacketFloats = maxOf(audioPacketFloats, samplesPerPacket * 2)
         if (audioBuffer.capacityFloats < samplesPerPacket * 2) {
             audioBuffer = PcmAudioBuffer(samplesPerPacket * 2)
@@ -1341,7 +1339,9 @@ class SunshineRuntimeManager private constructor() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 val config = AudioPlaybackCaptureConfiguration.Builder(mp)
-                    .excludeUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                     .build()
 
                 val sampleRate = 48000
