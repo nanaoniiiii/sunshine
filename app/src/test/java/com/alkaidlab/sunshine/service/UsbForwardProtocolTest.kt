@@ -71,6 +71,8 @@ class UsbForwardProtocolTest {
         )
         assertTrue(allowed(255 to 0))
         assertTrue(allowed(2 to 2, 10 to 0))
+        assertTrue(allowed(2 to 2, 255 to 255, 10 to 2))
+        assertFalse(allowed(2 to 6, 10 to 2))
         assertFalse(allowed(10 to 0))
         assertFalse(allowed(3 to 1))
         assertFalse(allowed(8 to 6))

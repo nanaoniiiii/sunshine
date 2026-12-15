@@ -68,7 +68,8 @@ internal object UsbForwardProtocol {
         if (deviceClass in setOf(3, 8, 0xe0)) return false
         if (interfaces.any { (cls, sub, _) -> cls == 0xe0 || (cls == 2 && sub != 2) }) return false
         val (cls, sub, _) = interfaces.getOrNull(index) ?: return false
-        return cls == 255 || (cls == 10 && sub == 0 && interfaces.any { it.first == 2 && it.second == 2 })
+        // ESPressif USB Serial/JTAG reports CDC data subclass 2 rather than 0.
+        return cls == 255 || (cls == 10 && sub in setOf(0, 2) && interfaces.any { it.first == 2 && it.second == 2 })
     }
 }
 
