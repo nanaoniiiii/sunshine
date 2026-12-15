@@ -30,6 +30,7 @@ fun ExperimentalScreen(viewModel: SunshineViewModel, onBack: () -> Unit = {}) {
             Text(saveError.orEmpty(), color = AccentRed)
             TextButton(onClick = viewModel::retrySettingsSave) { Text("重试") }
         } }
+        item { UsbManagementSettings() }
         item { ControllerSettings { testingController = true } }
         item { SectionCard("三星 DeX", Icons.Default.DesktopWindows) {
             Text("在设置 → 虚拟屏打开“第二屏桌面模式”，再选择设备自带桌面（DeX 等）。默认开启虚拟屏只进行主屏息屏串流。",
