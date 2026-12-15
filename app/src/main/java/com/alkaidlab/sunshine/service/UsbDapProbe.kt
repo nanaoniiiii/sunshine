@@ -4,7 +4,7 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 
-/** Read-only CMSIS-DAP v2 probe discovery, using an exact approved hardware match. */
+/** Authorized CMSIS-DAP v2 transport, using an exact approved hardware match. */
 internal object UsbDapProbe {
     private const val VENDOR_ID = 0xfaed
     private const val PRODUCT_ID = 0x4874
@@ -25,6 +25,17 @@ internal object UsbDapProbe {
     }
 
     fun firmware(manager: UsbManager, device: UsbDevice): String? {
+        val response = exchange(manager, device, byteArrayOf(INFO_COMMAND.toByte(), INFO_FIRMWARE.toByte()))
+            ?: return null
+        return parseInfo(response, response.size)
+    }
+
+    // Standard CMSIS-DAP commands only, no vendor or nested command batches.
+    internal fun validCommand(command: ByteArray): Boolean =
+        command.size in 1..1024 && (command[0].toInt() and 0xff) in 0..0x1e
+
+    fun exchange(manager: UsbManager, device: UsbDevice, command: ByteArray): ByteArray? {
+        if (!validCommand(command)) return null
         if (find(manager)?.deviceName != device.deviceName || !manager.hasPermission(device)) return null
         val iface = (0 until device.interfaceCount).map(device::getInterface).singleOrNull {
             it.id == 0 && it.interfaceClass == UsbConstants.USB_CLASS_VENDOR_SPEC
@@ -38,10 +49,11 @@ internal object UsbDapProbe {
         try {
             if (!connection.claimInterface(iface, false)) return null
             try {
-                val command = byteArrayOf(INFO_COMMAND.toByte(), INFO_FIRMWARE.toByte())
-                if (connection.bulkTransfer(output, command, command.size, 500) != command.size) return null
+                if (command.size > output.maxPacketSize ||
+                    connection.bulkTransfer(output, command, command.size, 1000) != command.size) return null
                 val packet = ByteArray(input.maxPacketSize)
-                return parseInfo(packet, connection.bulkTransfer(input, packet, packet.size, 500))
+                val size = connection.bulkTransfer(input, packet, packet.size, 1500)
+                return if (size in 1..packet.size && packet[0] == command[0]) packet.copyOf(size) else null
             } finally { connection.releaseInterface(iface) }
         } finally { connection.close() }
     }

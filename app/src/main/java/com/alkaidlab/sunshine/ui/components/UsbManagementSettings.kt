@@ -86,6 +86,8 @@ internal fun UsbManagementSettings() {
                 }
             }) { Text("\u8bfb\u53d6 DAPLink \u56fa\u4ef6\u7248\u672c") }
             if (status.isNotBlank()) Text(status)
+            UsbHostControls()
+            UsbPeerControls()
         }
     }
 }
