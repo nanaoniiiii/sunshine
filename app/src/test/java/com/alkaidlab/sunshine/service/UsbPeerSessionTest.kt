@@ -22,8 +22,21 @@ class UsbPeerSessionTest {
             assertEquals(-1, send(session.port, session.token, 4, "dap").first)
             session.allowDap { if (it.toString(Charsets.UTF_8) == "dap") "ok".toByteArray() else null }
             assertEquals(2 to "ok", send(session.port, session.token, 4, "dap"))
+            assertTrue(session.offerText(text))
+            assertEquals(text, send(session.port, session.token, 5, "").second)
+            assertEquals(-1, send(session.port, session.token, 5, "").first)
             session.allowDap(null)
             assertEquals(-1, send(session.port, session.token, 4, "dap").first)
+        }
+    }
+
+    @Test fun expiryInvalidatesOffersEvenWithoutForegroundUi() {
+        UsbPeerSession(lifetimeMs = 250).use { session ->
+            assertTrue(session.offerText("test"))
+            val deadline = System.nanoTime() + 2_000_000_000L
+            while (session.isOpen() && System.nanoTime() < deadline) Thread.sleep(10)
+            assertFalse(session.isOpen())
+            assertFalse(session.offerClipboard("closed"))
         }
     }
 
