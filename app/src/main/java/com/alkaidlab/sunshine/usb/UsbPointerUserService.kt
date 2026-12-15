@@ -107,7 +107,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     }
     private fun sendButton(d: Physical, code: Int, down: Boolean) {
         if (code !in 272..278) return
-        if (d.kind == "pogo") d.pogo.button()
+        if (d.kind == "pogo") d.pogo.button(code, down)
         if (down) {
             if (d.held.add(code) && inputs.values.none { it !== d && code in it.held }) check(emit(button=code,down=true))
         } else if (d.held.remove(code) && inputs.values.none { code in it.held }) check(emit(button=code,down=false))
