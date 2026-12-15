@@ -30,3 +30,14 @@ This replaces the DroidDeck-specific encrypted private-file mailbox with a local
 ## Source and licensing
 
 TouchpadGestures, PointerGestures, TouchTiming, GuestKeys and EvdevKeys are adapted from [DroidDeck f51233c](https://github.com/nanaoniiiii/DroidDeck/commit/f51233c), GPL-3.0. The companion integration patch targets that revision. The DAPLink transport follows the local DroidDeck STM32 prototype device/interface selection; the new authenticated transport does not reuse its private-file keys or require access to another app sandbox.
+
+## Verification (2026-12-15)
+
+- Sunshine release: 315 unit tests, 0 failures; lint and universal/ABI APK packaging passed. Actual loopback peer TCP tests verified token rejection, bilingual UTF-8 text/clipboard transfers, and DAP callback enable/revoke. Kotlin and Python reference peers interoperated with the actual Kotlin server.
+- The DroidDeck companion patch applied cleanly to a detached f51233c checkout. The **full Android Kotlin compilation** passed with the repository's skipRust flag, after fetching required Maven dependencies:
+
+  `gradlew.bat :app:compileDebugKotlin -PskipRust=true --no-configuration-cache --console=plain --max-workers=2 -x :app:buildVkBridgeServer -x :app:stageRuntimeAssets -x :app:stageSessionScripts -x :app:stageShortcuts`
+
+  This verifies the real SessionActivity, InputSettingsPage, Wayland input and SessionClipboard component interfaces against the full source tree. It does not produce a complete DroidDeck APK; native Rust/runtime components were intentionally excluded and the host lacks rustup. No original DroidDeck working tree was modified.
+- Integration of Sunshine audio, startup recovery, experimental defaults and this USB branch passed 319 release tests, lint, APK assembly and signature verification in a separate local integration worktree.
+- Physical OTG DAPLink commands, a USB touchpad/keyboard, and actual device-to-device guest interaction still require hardware/companion installation for end-to-end acceptance.
