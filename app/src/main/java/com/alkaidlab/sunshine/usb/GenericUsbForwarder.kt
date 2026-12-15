@@ -31,17 +31,21 @@ internal class GenericUsbForwarder(context: Context, private val enabled: () -> 
     private fun lookup(key: Identity): UsbDevice? =
         manager?.deviceList?.get(key.name)?.takeIf { it.deviceId == key.id }
 
-    private fun interfaces(device: UsbDevice): List<Interface> {
-        // This probe has a separate command policy and grant.
-        if (UsbForwardProtocol.deviceBlocked(device.vendorId, device.productId, device.productName)) return emptyList()
-        val nodes = (0 until device.interfaceCount).map(device::getInterface)
-        val classes = nodes.map { Triple(it.interfaceClass, it.interfaceSubclass, it.interfaceProtocol) }
-        return nodes.mapIndexedNotNull { index, node ->
-            if (node.alternateSetting != 0 || !UsbForwardProtocol.interfaceAllowed(device.deviceClass, classes, index)) return@mapIndexedNotNull null
-            val endpoints = (0 until node.endpointCount).map(node::getEndpoint)
-                .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK || it.type == UsbConstants.USB_ENDPOINT_XFER_INT }
-                .map { Endpoint(it.address, it.type, it.maxPacketSize) }
-            Interface(node.id, node.interfaceClass, endpoints).takeIf { endpoints.isNotEmpty() }
+    companion object {
+        fun supportsDevice(device: UsbDevice): Boolean = interfaces(device).isNotEmpty()
+
+        private fun interfaces(device: UsbDevice): List<Interface> {
+            // This probe has a separate command policy and grant.
+            if (UsbForwardProtocol.deviceBlocked(device.vendorId, device.productId, device.productName)) return emptyList()
+            val nodes = (0 until device.interfaceCount).map(device::getInterface)
+            val classes = nodes.map { Triple(it.interfaceClass, it.interfaceSubclass, it.interfaceProtocol) }
+            return nodes.mapIndexedNotNull { index, node ->
+                if (node.alternateSetting != 0 || !UsbForwardProtocol.interfaceAllowed(device.deviceClass, classes, index)) return@mapIndexedNotNull null
+                val endpoints = (0 until node.endpointCount).map(node::getEndpoint)
+                    .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK || it.type == UsbConstants.USB_ENDPOINT_XFER_INT }
+                    .map { Endpoint(it.address, it.type, it.maxPacketSize) }
+                Interface(node.id, node.interfaceClass, endpoints).takeIf { endpoints.isNotEmpty() }
+            }
         }
     }
 
