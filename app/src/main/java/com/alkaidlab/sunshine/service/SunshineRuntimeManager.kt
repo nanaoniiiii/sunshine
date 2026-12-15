@@ -1567,7 +1567,10 @@ class SunshineRuntimeManager private constructor() {
             drainRemoteText()
             return
         }
-        if (!com.alkaidlab.sunshine.usb.UsbTextPolicy.mayPaste(usbTextEnabled(), isStreaming.value, request.current(), request.text, request.sessions.isNotEmpty())) { drainRemoteText(); return }
+        fun clipboardTargetUnlocked() = request.display != Display.DEFAULT_DISPLAY ||
+            context?.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false
+        if (!com.alkaidlab.sunshine.usb.UsbTextPolicy.mayPaste(usbTextEnabled(), isStreaming.value, request.current(), request.text, request.sessions.isNotEmpty()) ||
+            !clipboardTargetUnlocked()) { drainRemoteText(); return }
         val manager = context?.getSystemService(android.content.ClipboardManager::class.java)
         if (manager == null) { drainRemoteText(); return }
         if (runCatching { manager.setPrimaryClip(android.content.ClipData.newPlainText("Sunshine", request.text)) }.isFailure) {
@@ -1577,7 +1580,7 @@ class SunshineRuntimeManager private constructor() {
         // Give the stock guest clipboard listener time to publish the text before
         // Ctrl+V. Do not read or monitor the user's clipboard in the background.
         remoteTextHandler.postDelayed({
-            if (stillCurrent() && usbTextEnabled()) pasteAndroidClipboard()
+            if (stillCurrent() && usbTextEnabled() && clipboardTargetUnlocked()) pasteAndroidClipboard()
             remoteTextBusy = false
             drainRemoteText()
         }, 180)
