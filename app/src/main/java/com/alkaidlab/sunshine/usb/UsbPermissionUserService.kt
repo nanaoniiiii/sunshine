@@ -5,10 +5,10 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Binder
 import android.os.IBinder
+import android.os.Bundle
 import android.os.Process
 import android.util.Log
 import com.alkaidlab.sunshine.service.IUsbPermissionService
-import com.alkaidlab.sunshine.service.UsbDapProbe
 
 /** The ephemeral shell process only grants temporary permission to the installed Sunshine UID. */
 class UsbPermissionUserService(private val context: Context) : IUsbPermissionService.Stub() {
@@ -20,22 +20,44 @@ class UsbPermissionUserService(private val context: Context) : IUsbPermissionSer
     private fun sunshineUid(): Int = context.packageManager.getApplicationInfo(SUNSHINE, 0).uid
 
     override fun grant(deviceName: String, deviceId: Int, vendorId: Int, productId: Int, expectedUid: Int): Boolean =
-        runCatching {
-            val caller = Binder.getCallingUid()
+        grantChecked(deviceName, deviceId, vendorId, productId, expectedUid)
+
+    private fun grantChecked(deviceName: String, deviceId: Int, vendorId: Int, productId: Int, expectedUid: Int): Boolean {
+        var stage = "validate-caller"
+        val caller = Binder.getCallingUid()
+        val identity = Binder.clearCallingIdentity()
+        return try {
             if (Process.myUid() != SHELL_UID || caller != expectedUid || caller != sunshineUid()) return false
-            val manager = context.getSystemService(UsbManager::class.java) ?: return false
-            fun current() = manager.deviceList[deviceName]?.takeIf {
-                it.deviceId == deviceId && it.vendorId == vendorId && it.productId == productId
-            }
-            val attached = current() ?: return false
-            val dap = UsbDapProbe.find(manager)?.let { it.deviceName == deviceName && it.deviceId == deviceId } == true
-            if (!dap && !GenericUsbForwarder(context).use { it.supports(attached) }) return false
+            stage = "resolve-usb-binder"
             val raw = Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String::class.java).invoke(null, Context.USB_SERVICE) as? IBinder ?: return false
-            UsbPermissionReflection.grant(raw, SUNSHINE, caller, ::current)
-        }.onFailure {
-            Log.i("SunshineUsb", "Shell USB grant unavailable: " + (it.cause ?: it).javaClass.simpleName)
-        }.getOrDefault(false)
+            val usb = UsbPermissionReflection(raw)
+            // App-context UsbManager may attach Sunshine's package attribution to a shell
+            // call. Enumerate with the platform binder directly; this method accepts no package.
+            fun list() = usb.devices()
+            fun current(devices: Map<String, UsbDevice>) = devices[deviceName]?.takeIf {
+                it.deviceId == deviceId && it.vendorId == vendorId && it.productId == productId
+            }
+            stage = "list-live-usb-devices"
+            val devices = list()
+            val attached = current(devices) ?: return false
+            stage = "check-device-policy"
+            val dap = vendorId == 0xfaed && productId == 0x4874 &&
+                devices.values.count { it.vendorId == vendorId && it.productId == productId } == 1
+            if (!dap && !GenericUsbForwarder.supportsDevice(attached)) return false
+            stage = "resolve-grant-signature"
+            usb.grant(SUNSHINE, caller) {
+                stage = "recheck-live-attachment"
+                current(list()).also { stage = "invoke-temporary-grant" }
+            }
+        } catch (error: Exception) {
+            val cause = error.cause ?: error
+            Log.i("SunshineUsb", "Shell USB grant unavailable at $stage: ${cause.javaClass.simpleName}", error)
+            false
+        } finally {
+            Binder.restoreCallingIdentity(identity)
+        }
+    }
 
     override fun destroy() {
         val caller = Binder.getCallingUid()
@@ -45,11 +67,21 @@ class UsbPermissionUserService(private val context: Context) : IUsbPermissionSer
     }
 }
 
-internal object UsbPermissionReflection {
-    fun grant(binder: IBinder, packageName: String, uid: Int, verifiedDevice: () -> UsbDevice?): Boolean {
-        val api = Class.forName("android.hardware.usb.IUsbManager")
-        val proxy = Class.forName("android.hardware.usb.IUsbManager\$Stub")
-            .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: error("No USB service")
+internal class UsbPermissionReflection(binder: IBinder) {
+    private val api = Class.forName("android.hardware.usb.IUsbManager")
+    private val proxy = Class.forName("android.hardware.usb.IUsbManager\$Stub")
+        .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: error("No USB service")
+
+    fun devices(): Map<String, UsbDevice> {
+        val devices = Bundle()
+        api.getMethod("getDeviceList", Bundle::class.java).invoke(proxy, devices)
+        @Suppress("DEPRECATION")
+        return devices.keySet().mapNotNull { key ->
+            devices.getParcelable<UsbDevice>(key)?.let { key to it }
+        }.toMap()
+    }
+
+    fun grant(packageName: String, uid: Int, verifiedDevice: () -> UsbDevice?): Boolean {
         val intType = Int::class.javaPrimitiveType!!
         val boolType = Boolean::class.javaPrimitiveType!!
         val extended = api.methods.firstOrNull {

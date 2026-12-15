@@ -58,7 +58,7 @@ internal object UsbShizukuPermissionBroker {
         val uid = app.applicationInfo.uid
         val direct = runCatching {
             val binder = SystemServiceHelper.getSystemService(Context.USB_SERVICE) ?: error("No USB service binder")
-            UsbPermissionReflection.grant(ShizukuBinderWrapper(binder), app.packageName, uid) {
+            UsbPermissionReflection(ShizukuBinderWrapper(binder)).grant(app.packageName, uid) {
                 if (enabled(app) && ready()) attached(manager, current) else null
             }
         }.onFailure {
