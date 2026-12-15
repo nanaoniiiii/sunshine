@@ -65,7 +65,7 @@ def transfer_result(value, requested, is_in):
     return count, value[2:]
 
 
-def serial_pty(port, token, payload):
+def serial_pty(port, token, payload, configured=False):
     """Expose an authenticated CDC byte stream as one POSIX PTY."""
     import os
     import pty
@@ -84,6 +84,8 @@ def serial_pty(port, token, payload):
             return struct.unpack(">i", value)[0]
 
         if count() != 0:
+            if configured:
+                raise RuntimeError("serial session refused or exact CDC line coding could not be verified")
             raise RuntimeError("serial session refused (permission, unsupported CDC device, or busy)")
         master, slave = pty.openpty()
         try:
@@ -133,13 +135,26 @@ def main():
     parser.add_argument("--interface", type=lambda v: int(v, 0))
     parser.add_argument("--endpoint", type=lambda v: int(v, 0))
     parser.add_argument("--length", type=int)
+    parser.add_argument("--baud", type=int, choices=[2400, 4800, 9600, 19200, 38400, 57600,
+                                                     115200, 230400, 460800, 921600])
+    parser.add_argument("--data-bits", type=int, choices=[7, 8])
+    parser.add_argument("--parity", choices=["none", "odd", "even"])
+    parser.add_argument("--stop-bits", type=int, choices=[1, 2])
     args = parser.parse_args()
     mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4, "text-read": 5,
             "usb-list": 6, "usb-in": 7, "usb-out": 7, "usb-descriptor": 8, "usb-serial-pty": 9}[args.command]
     try:
+        coding_option = any(v is not None for v in (args.baud, args.data_bits, args.parity, args.stop_bits))
+        if coding_option and (mode != 9 or args.baud is None):
+            raise ValueError("serial line coding requires usb-serial-pty and an explicit --baud")
         token = getpass.getpass("Sunshine pairing token: ")
         if mode == 9:
-            serial_pty(args.port, token, identity(args.device_id, args.device_name))
+            payload = identity(args.device_id, args.device_name)
+            if coding_option:
+                payload += struct.pack("<IBBB", args.baud, 2 if args.stop_bits == 2 else 0,
+                                       {"none": 0, "odd": 1, "even": 2}[args.parity or "none"],
+                                       args.data_bits or 8)
+            serial_pty(args.port, token, payload, configured=coding_option)
         elif mode == 7:
             direction_in = args.command == "usb-in"
             if args.endpoint is None or bool(args.endpoint & 0x80) != direction_in:

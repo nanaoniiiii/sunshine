@@ -18,12 +18,25 @@ class UsbCdcSerialTest {
         assertNull(UsbCdcSerial.dataInterface(0x303a, 0x1002))
     }
 
+    @Test fun lineCodingIsOptionalExactAndNeverAllowsTouchBaud() {
+        val name = "/dev/bus/usb/001/003".toByteArray()
+        val identity = ByteBuffer.allocate(6 + name.size).putInt(1003).putShort(name.size.toShort()).put(name).array()
+        assertNull(requireNotNull(UsbCdcSerial.parseOpen(identity)).coding)
+        val coding = UsbCdcSerial.Coding(115200, 7, 2, 2)
+        assertArrayEquals(byteArrayOf(0, 0xc2.toByte(), 1, 0, 2, 2, 7), coding.bytes())
+        assertEquals(coding, UsbCdcSerial.parseOpen(identity + coding.bytes())?.coding)
+        assertNull(UsbCdcSerial.parseOpen(identity + coding.copy(baud = 1200).bytes()))
+        assertNull(UsbCdcSerial.parseOpen(identity + coding.copy(stop = 1).bytes()))
+        assertNull(UsbCdcSerial.parseOpen(identity + coding.bytes() + byteArrayOf(0)))
+    }
+
     @Test fun authenticatedSerialRoundTripAndCloseRelease() {
         val closed = CountDownLatch(1)
         var sent = byteArrayOf()
         UsbPeerSession().use { peer ->
-            peer.allowSerial { identity ->
-                assertEquals("/dev/bus/usb/001/003", identity.deviceName)
+            peer.allowSerial { request ->
+                assertEquals("/dev/bus/usb/001/003", request.identity.deviceName)
+                assertNull(request.coding)
                 object : UsbCdcSerial.Channel {
                     override fun valid() = true
                     override fun transfer(read: Boolean, buffer: ByteArray): Int {
