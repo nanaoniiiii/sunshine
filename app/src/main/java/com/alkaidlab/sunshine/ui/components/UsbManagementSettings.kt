@@ -62,7 +62,7 @@ internal fun UsbManagementSettings() {
     }
 
     SectionCard("\u5f00\u53d1\u8005\u9009\u9879", Icons.Default.Build) {
-        SettingSwitch("USB \u7ba1\u7406", "\u624b\u52a8\u5f00\u542f\u540e\u624d\u53ef\u8fde\u63a5 DAPLink", enabled, !busy) { next ->
+        SettingSwitch("USB \u7ba1\u7406", "手动开启 DAPLink、USB 键鼠／触摸板及中英文文本同步", enabled, !busy) { next ->
             preferences.edit().putBoolean("enabled", next).apply()
             enabled = next
             status = ""
