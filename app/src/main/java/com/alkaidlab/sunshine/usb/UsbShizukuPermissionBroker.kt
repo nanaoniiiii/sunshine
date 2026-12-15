@@ -1,12 +1,21 @@
 package com.alkaidlab.sunshine.usb
 
 import android.content.Context
+import android.content.ComponentName
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.alkaidlab.sunshine.service.UsbDapProbe
+import com.alkaidlab.sunshine.service.IUsbPermissionService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
@@ -46,30 +55,66 @@ internal object UsbShizukuPermissionBroker {
         if (!dap && !GenericUsbForwarder(app).use { it.supports(current) }) return false
         if (manager.hasPermission(current)) return true
         if (!ready()) return false
-        val binder = SystemServiceHelper.getSystemService(Context.USB_SERVICE) ?: return false
-        val iface = Class.forName("android.hardware.usb.IUsbManager\$Stub")
-            .getMethod("asInterface", IBinder::class.java)
-            .invoke(null, ShizukuBinderWrapper(binder)) ?: return false
         val uid = app.applicationInfo.uid
-        val intType = Int::class.javaPrimitiveType!!
-        val boolType = Boolean::class.javaPrimitiveType!!
-        val api = Class.forName("android.hardware.usb.IUsbManager")
-        val extended = api.methods.firstOrNull {
-            it.name == "grantDevicePermission" && it.parameterTypes.contentEquals(
-                arrayOf(UsbDevice::class.java, String::class.java, intType, boolType),
-            )
+        val direct = runCatching {
+            val binder = SystemServiceHelper.getSystemService(Context.USB_SERVICE) ?: error("No USB service binder")
+            UsbPermissionReflection.grant(ShizukuBinderWrapper(binder), app.packageName, uid) {
+                if (enabled(app) && ready()) attached(manager, current) else null
+            }
+        }.onFailure {
+            Log.i("SunshineUsb", "App USB reflection unavailable: " + (it.cause ?: it).javaClass.simpleName)
         }
-        // Recheck after reflection and use only the current UsbManager object, never the caller's parcel.
-        val live = attached(manager, current) ?: return false
-        if (!enabled(app) || !ready()) return false
-        if (extended != null) {
-            extended.invoke(iface, live, app.packageName, uid, false)
-        } else {
-            val legacy = api.getMethod("grantDevicePermission", UsbDevice::class.java, intType)
-            legacy.invoke(iface, live, uid)
+        if (direct.getOrDefault(false) != true || attached(manager, current)?.let(manager::hasPermission) != true) {
+            if (!grantInUserService(app, manager, current, uid)) return false
         }
-        val granted = enabled(app) && attached(manager, live)?.let(manager::hasPermission) == true
+        val granted = enabled(app) && attached(manager, current)?.let(manager::hasPermission) == true
         if (granted) Log.i("SunshineUsb", "Shizuku granted current supported USB attachment")
         return granted
+    }
+
+    private fun grantInUserService(app: Context, manager: UsbManager, device: UsbDevice, uid: Int): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper() || !enabled(app) || !ready()) return false
+        val main = Handler(Looper.getMainLooper())
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+        val args = Shizuku.UserServiceArgs(ComponentName(app.packageName, UsbPermissionUserService::class.java.name))
+            .daemon(false).processNameSuffix("usb_permission").tag("sunshine-usb-permission")
+            .version((version xor (version ushr 32)).toInt())
+        val done = AtomicBoolean()
+        val started = AtomicBoolean()
+        val connected = CountDownLatch(1)
+        val service = AtomicReference<IUsbPermissionService?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                if (!done.get()) service.set(IUsbPermissionService.Stub.asInterface(binder))
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                service.set(null)
+                connected.countDown()
+            }
+        }
+        main.post {
+            if (done.get() || !enabled(app) || !ready()) connected.countDown()
+            else {
+                started.set(true)
+                runCatching { Shizuku.bindUserService(args, connection) }.onFailure { connected.countDown() }
+            }
+        }
+        return try {
+            if (!connected.await(4, TimeUnit.SECONDS)) {
+                Log.i("SunshineUsb", "Shizuku USB permission service bind timed out")
+                return false
+            }
+            val live = attached(manager, device) ?: return false
+            if (!enabled(app) || !ready()) return false
+            val success = service.get()?.grant(live.deviceName, live.deviceId, live.vendorId, live.productId, uid) == true
+            if (!success) Log.i("SunshineUsb", "Shizuku USB permission service did not grant")
+            success
+        } finally {
+            done.set(true)
+            main.post {
+                if (started.get()) runCatching { Shizuku.unbindUserService(args, connection, true) }
+            }
+        }
     }
 }
