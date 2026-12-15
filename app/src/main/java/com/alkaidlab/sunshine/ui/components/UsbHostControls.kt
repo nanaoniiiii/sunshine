@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.alkaidlab.sunshine.engine.InputBroker
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
+import com.alkaidlab.sunshine.service.UsbDapProbe
 import com.alkaidlab.sunshine.usb.UsbAndroidKeys
 import com.alkaidlab.sunshine.usb.PointerGestures
 import com.alkaidlab.sunshine.usb.TouchpadGestures
@@ -31,7 +32,7 @@ internal fun UsbHostControls() {
 
 private class HostControlView(context: Context) : View(context) {
     private val runtime = SunshineRuntimeManager.getInstance()
-    private val usb = context.getSystemService(UsbManager::class.java)
+    private val usb = UsbDapProbe.manager(context)
     private val pressed = mutableMapOf<Pair<Int, Int>, Int>()
     private var drag = false
     private var rightDown = false

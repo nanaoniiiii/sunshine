@@ -95,7 +95,7 @@ internal fun UsbPeerControls() {
             confirmButton = {
                 Button(onClick = {
                     allowDap = false
-                    val usb = context.getSystemService(UsbManager::class.java)
+                    val usb = UsbDapProbe.manager(context)
                     val device = usb?.let(UsbDapProbe::find)
                     if (usb == null || device == null || !usb.hasPermission(device)) {
                         status = "请连接 DAPLink，并先通过读取固件版本授权"
