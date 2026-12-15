@@ -415,6 +415,7 @@ class SunshineService : Service() {
         releaseStartupWake()
         com.alkaidlab.sunshine.controller.ControllerAdapter.stop()
         com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.stop()
+        com.alkaidlab.sunshine.usb.UsbPeerManager.close()
         engineClient.stop()
         SunshineRuntimeManager.getInstance().engineClient = null
         SunshineRuntimeManager.getInstance().captureRecovery = null

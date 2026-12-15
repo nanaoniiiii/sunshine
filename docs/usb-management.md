@@ -1,6 +1,6 @@
 # USB management (opt-in)
 
-Open **Settings > Experimental > Developer Options > USB Management**. Nothing is enumerated, authorized, or forwarded at installation. Turning the switch off removes the control surface and closes the peer session. Leaving the page ends the peer session. Switching apps permits staged text and clipboard exchanges for at most two minutes from opening the session; backgrounding Sunshine immediately revokes DAPLink forwarding. No background clipboard reads or writes occur, and no pairing token or transfer is saved.
+Open **Settings > Experimental > Developer Options > USB Management**. Nothing is enumerated, authorized, or forwarded at installation. Turning the switch off removes the control surface and closes the peer session. An explicitly paired local session has no elapsed-time limit. Leaving Settings, switching apps or backgrounding Sunshine does not revoke the pairing or its explicitly granted DAPLink forwarding while the Sunshine service/process remains running. Closing the session, disabling USB management, or stopping Sunshine invalidates the token and clears staged data. DAPLink authorization binds to the current physical attachment and is separately revoked on USB disconnect, replacement or system USB permission loss. A fresh connection requires explicit DAP authorization again; Android USB grants themselves are system-managed. No background clipboard reads or writes occur, and no pairing token or transfer is persisted across process termination.
 
 ## Sunshine Android input
 
@@ -8,7 +8,7 @@ Open a Sunshine secondary desktop, then use the USB Management touchpad on a *di
 
 ## Sunshine reference peer
 
-On the USB Management page, explicitly open a peer session. It listens only on Android loopback with a new random session token. For a DroidDeck guest on the **same Android device**, use the shown device port from the guest if its environment shares Android loopback. For a computer already authorized for **USB ADB**, forward a chosen local port to that device port and run the reference client on that computer:
+On the USB Management page, explicitly open a long-lived peer session. It listens only on Android loopback with a random session token that stays valid until explicit closure or Sunshine shutdown; it does not expire every two minutes. For a DroidDeck guest on the **same Android device**, use the shown device port from the guest if its environment shares Android loopback. For a computer already authorized for **USB ADB**, forward a chosen local port to that device port and run the reference client on that computer:
 
 ```sh
 adb -s SERIAL forward tcp:LOCAL_PORT tcp:DEVICE_PORT
@@ -23,7 +23,7 @@ Enter the displayed token when prompted. Input and clipboard text are UTF-8, up 
 
 ## DAPLink
 
-Connect the lab's Horco CMSIS-DAP v2 device (faed:4874) via OTG. The **Read firmware version** button requests Android USB permission if needed. To use the same hardware via the reference peer, open a peer session and separately confirm **Authorize DAPLink for this peer**. This allows explicit bounded standard CMSIS-DAP transactions only against that selected physical device/interface. It does not automatically flash, erase, or execute a command. Do not authorize an untrusted peer. Raw command and reply packets can be exchanged by `python tools/usb_peer.py LOCAL_PORT dap < command.bin > reply.bin`. Input is capped at the USB packet size and vendor/nested-command opcodes are not forwarded. Revoking permission in the UI or closing the peer session prevents new transfers; an in-flight USB transaction is bounded by its timeout and releases the interface.
+Connect the lab's Horco CMSIS-DAP v2 device (faed:4874) via OTG. The **Read firmware version** button requests Android USB permission if needed. To use the same hardware via the reference peer, open a peer session and separately confirm **Authorize DAPLink for this peer**. This allows explicit bounded standard CMSIS-DAP transactions only against that selected physical device/interface. It does not automatically flash, erase, or execute a command. Do not authorize an untrusted peer. Raw command and reply packets can be exchanged by `python tools/usb_peer.py LOCAL_PORT dap < command.bin > reply.bin`. Input is capped at the USB packet size and vendor/nested-command opcodes are not forwarded. Revoking permission in the UI, disconnecting/replacing the probe, closing the peer session, disabling USB management or stopping Sunshine prevents new transfers. An in-flight USB transaction is bounded by its timeout and releases the interface; results from a revoked/replaced grant are not returned. The pairing token remains valid for text/clipboard after DAP-only revocation, and the user can reauthorize a newly attached probe. Clipboard offers and acceptance remain explicit one-shot actions; indefinite peer authorization does not monitor the clipboard in the background.
 
 This replaces the DroidDeck-specific encrypted private-file mailbox with a locally paired reference transport; its private guest mailbox clients are not wire-compatible without an adapter.
 
