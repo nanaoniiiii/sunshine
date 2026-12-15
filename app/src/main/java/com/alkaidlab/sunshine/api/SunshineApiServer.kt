@@ -264,7 +264,7 @@ class SunshineApiServer(
             virtualScreenDesktop = confMap["virtual_screen_desktop"] ?: "sunshine",
             virtualScreenDensity = confMap["virtual_screen_density"] ?: "240",
             experimentalSamsungDex = (confMap["virtual_screen_desktop"] == "system").toString(),
-            experimentalDesktopHighRefresh = confMap["experimental_desktop_high_refresh"] ?: "true",
+            experimentalDesktopHighRefresh = (confMap["experimental_desktop_high_refresh"] == "true").toString(),
             addressFamily = confMap["address_family"] ?: "both",
             maxStreamFps = confMap["max_stream_fps"] ?: "240",
             repeatFrames = confMap["repeat_frames"] ?: "true",

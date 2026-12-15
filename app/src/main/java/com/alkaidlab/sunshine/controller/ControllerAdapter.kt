@@ -84,7 +84,7 @@ object ControllerAdapter {
     fun initialize(value: Context) {
         if (!::context.isInitialized) synchronized(this) { if (!::context.isInitialized) context = value.applicationContext }
     }
-    fun enabled(): Boolean = prefs().getBoolean("enabled", true)
+    fun enabled(): Boolean = prefs().getBoolean("enabled", false)
     fun bindings(): Map<String, ControllerAction> = prefs().all.mapNotNull { (key, value) ->
         if (key.startsWith("binding_")) runCatching { key.removePrefix("binding_") to ControllerAction.valueOf(value as String) }.getOrNull() else null
     }.toMap()
