@@ -29,4 +29,10 @@ Host media volume was kept at zero. Adjusted the Windows Moonlight audio session
 
 The client mute produced zero output while host PCM capture and delivery continued. Restoring client volume restored audio. S20+ media volume was restored to its original zero and the test stream was stopped.
 
-The measurements verify actual decoded Windows output, not only receipt of RTP packets. Xiaomi Moonlight verification is pending device connection. OEM/application capture restrictions outside the tested setup are not ruled out.
+The measurements verify actual decoded Windows output, not only receipt of RTP packets. OEM/application capture restrictions outside the tested setup are not ruled out.
+
+## Xiaomi Moonlight client
+
+Android 17 Redmi M098FE, Moonlight fork 12.1-260502. Connected the existing paired host S20+ and launched Desktop. With the same 440 Hz tone, the host media volume was changed through 0/5/10/0. The host continued capturing and delivering ~176–178k frames per sample, with peak 0.125 and no capture error. Xiaomi AudioTrackImpl reported nonzero decoded stereo 48 kHz PCM over the test (maxAmplitude 4090–4098), consistent with the source PCM16 peak of 4096. The owner listened and confirmed the audio test was normal, then closed the stream.
+
+The ordinary scrcpy playback duplication recording was zero on this client, despite the AudioTrack logs and audible confirmation. It is not used as an amplitude measurement or proof of silence. Windows WASAPI measurements above provide the quantitative output-volume comparison.
