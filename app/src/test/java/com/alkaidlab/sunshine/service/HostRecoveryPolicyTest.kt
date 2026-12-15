@@ -19,4 +19,17 @@ class HostRecoveryPolicyTest {
         assertEquals(listOf(300L, 600L, 1200L, 2400L, 4800L, 9600L, 9600L),
             (0..6).map(HostRecoveryPolicy::engineRetryDelay))
     }
+
+    @org.junit.Test fun savedGrantCapabilityDoesNotRejectModernAndroid() {
+        org.junit.Assert.assertFalse(HostRecoveryPolicy.supportsSavedProjectionGrant(28))
+        for (sdk in listOf(29, 33, 34, 35, 36, 37)) {
+            org.junit.Assert.assertTrue(HostRecoveryPolicy.supportsSavedProjectionGrant(sdk))
+        }
+    }
+
+    @org.junit.Test fun onlyRecoverMissingHostWhenKeepAliveEnabled() {
+        org.junit.Assert.assertTrue(HostRecoveryPolicy.recoverCreatedHost(true, false))
+        org.junit.Assert.assertFalse(HostRecoveryPolicy.recoverCreatedHost(true, true))
+        org.junit.Assert.assertFalse(HostRecoveryPolicy.recoverCreatedHost(false, false))
+    }
 }
