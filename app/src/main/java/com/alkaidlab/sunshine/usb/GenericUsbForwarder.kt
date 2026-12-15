@@ -45,6 +45,8 @@ internal class GenericUsbForwarder(context: Context, private val enabled: () -> 
         }
     }
 
+    fun supports(device: UsbDevice): Boolean = interfaces(device).isNotEmpty()
+
     fun list(): List<Device> = manager?.deviceList?.values.orEmpty()
         .sortedBy { it.deviceName }.map { device ->
             val permitted = manager?.hasPermission(device) == true

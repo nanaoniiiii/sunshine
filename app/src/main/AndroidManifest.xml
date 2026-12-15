@@ -67,6 +67,17 @@
         <activity android:name=".ui.StreamTestActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
+        <activity android:name=".usb.UsbDefaultHandlerActivity"
+            android:enabled="false" android:exported="true"
+            android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_default_handler_devices" />
+        </activity>
+
         <activity android:name=".ui.VirtualDesktopActivity" android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity="com.alkaidlab.sunshine.virtualdesktop" android:resizeableActivity="true"

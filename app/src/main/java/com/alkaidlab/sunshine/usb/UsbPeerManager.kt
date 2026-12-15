@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.usb
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import java.security.SecureRandom
+import java.util.concurrent.Executors
 import androidx.core.content.ContextCompat
 import com.alkaidlab.sunshine.service.UsbDapProbe
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +30,15 @@ internal object UsbPeerManager {
     private var app: Context? = null
     private var receiverRegistered = false
     private var generic: GenericUsbForwarder? = null
+    private val attempted = mutableSetOf<UsbAutoGrantPlan.Key>()
+    private val shizukuAttempted = mutableSetOf<UsbAutoGrantPlan.Key>()
+    private var shizukuPending: UsbAutoGrantPlan.Key? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private data class PendingPermission(val key: UsbAutoGrantPlan.Key, val nonce: Long,
+                                         val peer: UsbPeerSession, val requestedAt: Long, val request: PendingIntent)
+    private var pendingPermission: PendingPermission? = null
+    private val random = SecureRandom()
+    private const val NONCE = "usb_auto_permission_nonce"
     private data class Grant(val peer: UsbPeerSession, val app: Context, val manager: UsbManager,
                              val device: UsbDevice)
     @Volatile private var grant: Grant? = null
@@ -33,22 +46,146 @@ internal object UsbPeerManager {
     private fun enabled(context: Context): Boolean =
         context.getSharedPreferences("usb_management", Context.MODE_PRIVATE).getBoolean("enabled", false)
 
+    private fun permissionAction(context: Context) = context.packageName + ".USB_AUTO_PERMISSION"
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED &&
-                intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
-            @Suppress("DEPRECATION")
-            val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
-            revokeGeneric(device.deviceName, device.deviceId)
-            val selected = grant ?: return
-            // A newly attached matching probe always needs a fresh explicit grant,
-            // even if Android subsequently reuses its device path or permission.
-            if (UsbDapProbe.matchesId(device.vendorId, device.productId) &&
-                (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
-                    device.deviceName == selected.device.deviceName || device.deviceId == selected.device.deviceId)) {
-                revokeDap(selected)
+            synchronized(lock) {
+                if (intent.action == permissionAction(context)) {
+                    val request = pendingPermission ?: return
+                    if (intent.getLongExtra(NONCE, 0L) != request.nonce) return
+                    pendingPermission = null
+                    // Callback is a wake-up only. Recheck current attachment and permission.
+                    if (_session.value === request.peer && enabled(context)) syncGrantsLocked()
+                    return
+                }
+                if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED &&
+                    intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+                @Suppress("DEPRECATION")
+                val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
+                val key = UsbAutoGrantPlan.Key(device.deviceName, device.deviceId)
+                generic?.revoke(key.name, key.id)
+                attempted.remove(key)
+                shizukuAttempted.remove(key)
+                if (pendingPermission?.key == key) {
+                    pendingPermission?.request?.cancel()
+                    pendingPermission = null
+                }
+                grant?.let { selected ->
+                    if (UsbDapProbe.matchesId(device.vendorId, device.productId) &&
+                        (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+                         device.deviceName == selected.device.deviceName || device.deviceId == selected.device.deviceId)) {
+                        revokeDapLocked()
+                    }
+                }
+                if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) syncGrantsLocked()
             }
         }
+    }
+
+    private fun plansLocked(): List<UsbAutoGrantPlan.Device> {
+        val context = app ?: return emptyList()
+        val dap = UsbDapProbe.manager(context)?.let(UsbDapProbe::find)
+        return generic?.list().orEmpty().map { device ->
+            val key = UsbAutoGrantPlan.Key(device.deviceName, device.deviceId)
+            val dedicatedDap = dap != null && dap.deviceName == key.name && dap.deviceId == key.id
+            UsbAutoGrantPlan.Device(key, device.supported || dedicatedDap, device.hasPermission,
+                if (dedicatedDap) _dapAllowed.value else device.granted)
+        }
+    }
+
+    private fun syncGrantsLocked() {
+        val context = app ?: return
+        val peer = _session.value ?: return
+        if (!enabled(context) || !peer.isOpen()) return
+        grant?.let { if (!valid(it)) revokeDapLocked() }
+        runCatching {
+            generic?.prune()
+            val devices = plansLocked()
+            val keys = devices.mapTo(mutableSetOf()) { it.key }
+            attempted.retainAll(keys)
+            shizukuAttempted.retainAll(keys)
+            // No repeated system prompt or privileged regrant after permission withdrawal.
+            devices.filter { it.supported && it.permitted }.forEach { attempted.add(it.key) }
+            val dap = UsbDapProbe.manager(context)?.let(UsbDapProbe::find)
+            UsbAutoGrantPlan.grants(true, devices).forEach { key ->
+                if (dap != null && dap.deviceName == key.name && dap.deviceId == key.id) authorizeDap()
+                else generic?.grant(key.name, key.id)
+            }
+            if (pendingPermission == null && shizukuPending == null && UsbShizukuPermissionBroker.ready()) {
+                val key = devices.firstOrNull {
+                    it.supported && !it.permitted && it.key !in attempted && it.key !in shizukuAttempted
+                }?.key
+                if (key != null) {
+                    val attached = UsbDapProbe.manager(context)?.deviceList?.get(key.name)
+                        ?.takeIf { it.deviceId == key.id }
+                    if (attached != null) {
+                        shizukuAttempted.add(key)
+                        shizukuPending = key
+                        worker.execute {
+                            val current = synchronized(lock) {
+                                _session.value === peer && enabled(context) && shizukuPending == key
+                            }
+                            if (current) runCatching { UsbShizukuPermissionBroker.tryGrant(context, attached) }
+                            main.post {
+                                synchronized(lock) {
+                                    if (_session.value === peer && shizukuPending == key) {
+                                        shizukuPending = null
+                                        syncGrantsLocked()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Only foreground settings ask Android when Shizuku isn't available or couldn't grant. */
+    fun requestNextPermission(foreground: Boolean) = synchronized(lock) {
+        val context = app ?: return@synchronized
+        val peer = _session.value ?: return@synchronized
+        if (!foreground || !enabled(context) || !peer.isOpen()) return@synchronized
+        syncGrantsLocked()
+        val devices = runCatching { plansLocked() }.getOrDefault(emptyList())
+        pendingPermission?.let { request ->
+            val current = devices.firstOrNull { it.key == request.key }
+            if (current == null || current.permitted ||
+                SystemClock.uptimeMillis() - request.requestedAt >= 60_000L) {
+                request.request.cancel()
+                pendingPermission = null
+            }
+        }
+        val key = UsbAutoGrantPlan.nextPermission(true, foreground, devices, attempted,
+            pendingPermission?.key ?: shizukuPending) ?: return@synchronized
+        val manager = UsbDapProbe.manager(context) ?: return@synchronized
+        val attached = manager.deviceList[key.name]?.takeIf { it.deviceId == key.id } ?: return@synchronized
+        attempted.add(key)
+        if (manager.hasPermission(attached)) { syncGrantsLocked(); return@synchronized }
+        val nonce = random.nextLong().let { if (it == 0L) 1L else it }
+        val intent = Intent(permissionAction(context)).setPackage(context.packageName).putExtra(NONCE, nonce)
+        val request = PendingIntent.getBroadcast(context, nonce.toInt(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT)
+        pendingPermission = PendingPermission(key, nonce, peer, SystemClock.uptimeMillis(), request)
+        runCatching { manager.requestPermission(attached, request) }.onFailure {
+            request.cancel()
+            pendingPermission = null
+        }
+    }
+
+    /** Master is the sole app-side grant, and each OS grant remains attachment-specific. */
+    fun syncIfEnabled(context: Context): Boolean = synchronized(lock) {
+        val application = context.applicationContext
+        val on = enabled(application)
+        runCatching { UsbDefaultHandler.setEnabled(application, on) }
+        if (!on) {
+            closeLocked()
+            return@synchronized false
+        }
+        val opened = open(application)
+        if (opened) syncGrantsLocked()
+        opened
     }
 
     private val monitor = object : Runnable {
@@ -59,8 +196,7 @@ internal object UsbPeerManager {
                 if (context == null || !enabled(context) || !current.isOpen()) {
                     closeLocked(); return
                 }
-                grant?.let { if (!valid(it)) revokeDapLocked() }
-                runCatching { generic?.prune() }
+                syncGrantsLocked()
                 main.postDelayed(this, 1000)
             }
         }
@@ -78,12 +214,14 @@ internal object UsbPeerManager {
             val filter = IntentFilter().apply {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+                addAction(permissionAction(application))
             }
             ContextCompat.registerReceiver(application, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiverRegistered = true
             app = application
             generic = usb
             _session.value = next
+            syncGrantsLocked()
             main.post(monitor)
             true
         } catch (_: Exception) {
@@ -168,6 +306,11 @@ internal object UsbPeerManager {
     fun close() = synchronized(lock) { closeLocked() }
     private fun closeLocked() {
         main.removeCallbacks(monitor)
+        pendingPermission?.request?.cancel()
+        pendingPermission = null
+        attempted.clear()
+        shizukuAttempted.clear()
+        shizukuPending = null
         revokeDapLocked()
         generic?.close()
         generic = null
