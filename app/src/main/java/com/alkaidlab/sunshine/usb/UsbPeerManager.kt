@@ -25,6 +25,7 @@ internal object UsbPeerManager {
     val dapAllowed = _dapAllowed.asStateFlow()
     private var app: Context? = null
     private var receiverRegistered = false
+    private var generic: GenericUsbForwarder? = null
     private data class Grant(val peer: UsbPeerSession, val app: Context, val manager: UsbManager,
                              val device: UsbDevice)
     @Volatile private var grant: Grant? = null
@@ -38,6 +39,7 @@ internal object UsbPeerManager {
                 intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
             @Suppress("DEPRECATION")
             val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
+            revokeGeneric(device.deviceName, device.deviceId)
             val selected = grant ?: return
             // A newly attached matching probe always needs a fresh explicit grant,
             // even if Android subsequently reuses its device path or permission.
@@ -58,6 +60,7 @@ internal object UsbPeerManager {
                     closeLocked(); return
                 }
                 grant?.let { if (!valid(it)) revokeDapLocked() }
+                runCatching { generic?.prune() }
                 main.postDelayed(this, 1000)
             }
         }
@@ -70,6 +73,8 @@ internal object UsbPeerManager {
         closeLocked()
         val next = runCatching { UsbPeerSession() }.getOrNull() ?: return@synchronized false
         try {
+            val usb = GenericUsbForwarder(application) { enabled(application) }
+            next.allowUsb(usb)
             val filter = IntentFilter().apply {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -77,6 +82,7 @@ internal object UsbPeerManager {
             ContextCompat.registerReceiver(application, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             receiverRegistered = true
             app = application
+            generic = usb
             _session.value = next
             main.post(monitor)
             true
@@ -84,6 +90,24 @@ internal object UsbPeerManager {
             next.close()
             false
         }
+    }
+
+    fun genericDevices(context: Context): List<GenericUsbForwarder.Device> = synchronized(lock) {
+        if (!enabled(context)) emptyList()
+        else runCatching {
+            generic?.list() ?: GenericUsbForwarder(context).use { it.list() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun authorizeGeneric(name: String, id: Int, expectedPeer: UsbPeerSession? = null): Boolean = synchronized(lock) {
+        val context = app ?: return@synchronized false
+        val peer = _session.value ?: return@synchronized false
+        if (!enabled(context) || !peer.isOpen() || (expectedPeer != null && peer !== expectedPeer)) return@synchronized false
+        runCatching { generic?.grant(name, id) == true }.getOrDefault(false)
+    }
+
+    fun revokeGeneric(name: String, id: Int) {
+        synchronized(lock) { generic?.revoke(name, id) }
     }
 
     fun authorizeDap(): Boolean = synchronized(lock) {
@@ -145,6 +169,8 @@ internal object UsbPeerManager {
     private fun closeLocked() {
         main.removeCallbacks(monitor)
         revokeDapLocked()
+        generic?.close()
+        generic = null
         _session.value?.close()
         _session.value = null
         _pending.value = null
