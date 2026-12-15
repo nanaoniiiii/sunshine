@@ -211,6 +211,13 @@ internal object UsbPeerManager {
         try {
             val usb = GenericUsbForwarder(application) { enabled(application) }
             next.allowUsb(usb)
+            next.allowSerial { id ->
+                val dap = grant
+                if (dap != null && dap.peer === next && dap.device.deviceName == id.deviceName &&
+                    dap.device.deviceId == id.deviceId && valid(dap)) {
+                    UsbCdcSerial.open(dap.manager, dap.device) { valid(dap) }
+                } else usb.openSerial(id)
+            }
             val filter = IntentFilter().apply {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
