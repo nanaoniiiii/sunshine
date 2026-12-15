@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.alkaidlab.sunshine.engine.InputBroker
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
-import com.alkaidlab.sunshine.usb.EvdevKeys
+import com.alkaidlab.sunshine.usb.UsbAndroidKeys
 import com.alkaidlab.sunshine.usb.PointerGestures
 import com.alkaidlab.sunshine.usb.TouchpadGestures
 
@@ -32,7 +32,7 @@ internal fun UsbHostControls() {
 private class HostControlView(context: Context) : View(context) {
     private val runtime = SunshineRuntimeManager.getInstance()
     private val usb = context.getSystemService(UsbManager::class.java)
-    private val pressed = mutableSetOf<Int>()
+    private val pressed = mutableMapOf<Pair<Int, Int>, Int>()
     private var drag = false
     private var rightDown = false
     private var lastX = 0f
@@ -84,12 +84,16 @@ private class HostControlView(context: Context) : View(context) {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!canRoute() || !hasFocus() || !approvedDevice(event.device) || EvdevKeys.fromKeyCode(event.keyCode) <= 0 ||
+        if (!canRoute() || !hasFocus() || !approvedDevice(event.device) ||
             event.action !in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
             return super.dispatchKeyEvent(event)
         val down = event.action == KeyEvent.ACTION_DOWN
-        if (down) pressed.add(event.keyCode) else pressed.remove(event.keyCode)
-        runtime.handleKeyboardEvent(event.keyCode, down, event.metaState)
+        val identity = event.deviceId to (event.scanCode.takeIf { it != 0 } ?: -event.keyCode)
+        val initial = pressed[identity]
+        val mapped = initial ?: UsbAndroidKeys.resolve(event.keyCode, event.scanCode,
+            event.unicodeChar, KeyEvent.getMaxKeyCode()) ?: return super.dispatchKeyEvent(event)
+        if (down) pressed[identity] = mapped else pressed.remove(identity)
+        runtime.handleKeyboardEvent(mapped, down, KeyEvent.normalizeMetaState(event.metaState))
         return true
     }
 
@@ -136,7 +140,7 @@ private class HostControlView(context: Context) : View(context) {
         lastMousePosition = null
         if (drag) { InputBroker.mouseButton(1, 0); drag = false }
         if (rightDown) { InputBroker.mouseButton(3, 0); rightDown = false }
-        for (key in pressed) runtime.handleKeyboardEvent(key, false, 0)
+        for (key in pressed.values.toSet()) runtime.handleKeyboardEvent(key, false, 0)
         pressed.clear()
     }
 }

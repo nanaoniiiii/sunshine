@@ -29,13 +29,13 @@ def exchange(port, token, mode, payload=b""):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", type=int)
-    parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap"])
+    parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap", "text-read"])
     args = parser.parse_args()
-    mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4}[args.command]
+    mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4, "text-read": 5}[args.command]
     token = getpass.getpass("Sunshine pairing token: ")
-    data = b"" if mode == 3 else sys.stdin.buffer.read(1025 if mode == 4 else 65537)
+    data = b"" if mode in (3, 5) else sys.stdin.buffer.read(1025 if mode == 4 else 65537)
     result = exchange(args.port, token, mode, data)
-    if mode in (3, 4):
+    if mode in (3, 4, 5):
         sys.stdout.buffer.write(result)
 
 if __name__ == "__main__":

@@ -23,4 +23,14 @@ class UsbInputPolicyTest {
         assertFalse(UsbInputPolicy.mayForwardDevice(false, false, 123, 456, attached))
         assertEquals(30, EvdevKeys.fromKeyCode(KeyEvent.KEYCODE_A))
     }
+    @Test fun mapsDroidDeckEscapeScanCodeAndPreservesRecognizedSpecialKeys() {
+        val limit = 350
+        val resolve = com.alkaidlab.sunshine.usb.UsbAndroidKeys::resolve
+        assertEquals(KeyEvent.KEYCODE_ESCAPE, resolve(KeyEvent.KEYCODE_BACK, 1, 0, limit))
+        assertEquals(KeyEvent.KEYCODE_META_LEFT, resolve(0, 125, 0, limit))
+        assertEquals(KeyEvent.KEYCODE_NUMPAD_ENTER, resolve(0, 96, 0, limit))
+        assertEquals(KeyEvent.KEYCODE_F12, resolve(0, 88, 0, limit))
+        assertEquals(KeyEvent.KEYCODE_VOLUME_MUTE, resolve(KeyEvent.KEYCODE_VOLUME_MUTE, 0, 0, limit))
+        assertNull(resolve(0, 0, 0, limit))
+    }
 }
