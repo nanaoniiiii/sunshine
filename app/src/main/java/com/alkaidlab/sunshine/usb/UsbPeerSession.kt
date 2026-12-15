@@ -32,7 +32,7 @@ internal class UsbPeerSession(
     val port = server.localPort
     private val client = AtomicReference<Socket?>()
     private val serialSocket = AtomicReference<Socket?>()
-    private val serialOpen = AtomicReference<((UsbForwardProtocol.Identity) -> UsbCdcSerial.Channel?)?>()
+    private val serialOpen = AtomicReference<((UsbCdcSerial.Open) -> UsbCdcSerial.Channel?)?>()
     private val incoming = AtomicReference<Transfer?>()
     private val offered = AtomicReference<ByteArray?>()
     private val offeredText = AtomicReference<ByteArray?>()
@@ -64,7 +64,7 @@ internal class UsbPeerSession(
         synchronized(usbLock) { usb = if (isOpen()) forwarder?.let(::UsbGrant) else null }
     }
 
-    fun allowSerial(open: (UsbForwardProtocol.Identity) -> UsbCdcSerial.Channel?) {
+    fun allowSerial(open: (UsbCdcSerial.Open) -> UsbCdcSerial.Channel?) {
         if (isOpen()) serialOpen.set(open)
     }
 
@@ -100,8 +100,8 @@ internal class UsbPeerSession(
                     if (length !in 0..LIMIT) return@socketScope
                     if (command == 9) {
                         val open = serialOpen.get()
-                        val id = if (length in 7..UsbForwardProtocol.MAX_IDENTITY) {
-                            UsbForwardProtocol.parseIdentity(ByteArray(length).also(input::readFully))
+                        val id = if (length in 7..UsbForwardProtocol.MAX_IDENTITY + 7) {
+                            UsbCdcSerial.parseOpen(ByteArray(length).also(input::readFully))
                         } else null
                         if (open == null || id == null || !serialSocket.compareAndSet(null, socket)) {
                             output.writeInt(-1)
