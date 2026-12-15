@@ -99,3 +99,16 @@ Tab S8+ SM-X806C: the Pogo touchpad reports ABS X 0–819 and Y 0–1559, while 
 - Combined Release APK: 336 unit tests, zero failures/errors, lint and packaging passed. On the Tab S8+ SM-X806C, the attached Horco probe initially lacked Android USB permission. Sunshine restored that temporary permission via the authorized Shizuku shell service without an Android permission confirmation. Shizuku app-context and systemMain USB-object compatibility paths were tested on Android 16. A full tablet reboot has not been tested; non-root Shizuku must be running to restore missing grants automatically.
 - The Pogo touchpad reducer retains physical left-button hold across two-contact frames and emits relative movement rather than two-finger scroll. Four rotation regression tests passed. On the same tablet a focused pointer-capture diagnostic received a synthetic native BTN_LEFT press, relative moves (120,0) and (0,120) with BUTTON_PRIMARY held, then release. The diagnostic app and files were removed. Actual physical finger drag still awaits user confirmation. No DroidDeck, UU or Moonlight changes.
 - Automatic session acceptance: without additional Sunshine authorization taps, the authenticated peer read Horco DAP_Info V208 v0.1 and Espressif's 18-byte standard descriptor (303a:1001). Receiver a8a5:2255 and network adapter 0b95:1790 remained without app OS permission or generic forwarding grant. Wrong token rejected. The temporary ADB forwarding was removed.
+
+### Explicit CDC serial diagnostic (Linux/POSIX guest)
+
+Enable Sunshine USB management and ensure the tablet has granted Android access to the attached probe. Use the existing authenticated localhost peer route (for example, an authorized port forward that actually reaches the tablet from the guest) and list the exact device identity:
+
+```sh
+python3 tools/usb_peer.py LOCAL_PORT usb-list
+python3 tools/usb_peer.py LOCAL_PORT usb-serial-pty --device-id ID --device-name /dev/bus/usb/BUS/DEVICE
+```
+
+The bridge prints a `/dev/pts/N` path; open it from another terminal with a raw PTY-capable serial program. If your program expects real modem ioctls, use a raw PTY-capable tool (e.g. `socat -,raw,echo=0 /dev/pts/N,raw,echo=0`) instead. Baud and modem controls on a guest PTY do not change the hardware line coding; the firmware must already accept its existing CDC parameters. The bridge does not change DTR/RTS, establish a network listener, reset, flash, or write anything unless a terminal sends bytes. Test TX with a known benign firmware status command or an authorized loopback setup only.
+
+Only Horco `faed:4874` CDC data interface 3 and Espressif `303a:1001` CDC data interface 1 are eligible, with matching CDC control and bulk endpoint descriptors and an existing Sunshine/OS attachment grant. Opening this authenticated diagnostic temporarily takes the matching CDC data interface away from Linux's CDC driver; the Android release path attempts to reattach the driver. One diagnostic connection is allowed. Close the bridge to release the interface; an abandoned connection expires after two seconds without a complete request, and each connection is capped at two minutes. This is a byte bridge, not a guest USB device. It does not change DroidDeck's built-in firmware/status viewer and can only display information the installed firmware provides over its CDC channel.

@@ -123,6 +123,14 @@ internal class GenericUsbForwarder(context: Context, private val enabled: () -> 
             grant to device
         }
 
+    fun openSerial(identity: UsbForwardProtocol.Identity): UsbCdcSerial.Channel? {
+        val key = Identity(identity.deviceName, identity.deviceId)
+        val (grant, device) = authorizedDevice(key) ?: return null
+        return UsbCdcSerial.open(manager ?: return null, device) {
+            synchronized(lock) { current(key, grant, lookup(key)) }
+        }
+    }
+
     private fun reply(key: Identity, grant: Grant, bytes: ByteArray) = UsbForwardReply(bytes) { write ->
         synchronized(lock) {
             if (!runCatching { current(key, grant, lookup(key)) }.getOrDefault(false)) false

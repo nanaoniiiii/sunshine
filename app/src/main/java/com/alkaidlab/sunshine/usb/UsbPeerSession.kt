@@ -31,6 +31,8 @@ internal class UsbPeerSession(
     private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 500 }
     val port = server.localPort
     private val client = AtomicReference<Socket?>()
+    private val serialSocket = AtomicReference<Socket?>()
+    private val serialOpen = AtomicReference<((UsbForwardProtocol.Identity) -> UsbCdcSerial.Channel?)?>()
     private val incoming = AtomicReference<Transfer?>()
     private val offered = AtomicReference<ByteArray?>()
     private val offeredText = AtomicReference<ByteArray?>()
@@ -62,13 +64,19 @@ internal class UsbPeerSession(
         synchronized(usbLock) { usb = if (isOpen()) forwarder?.let(::UsbGrant) else null }
     }
 
+    fun allowSerial(open: (UsbForwardProtocol.Identity) -> UsbCdcSerial.Channel?) {
+        if (isOpen()) serialOpen.set(open)
+    }
+
     private fun serve() {
         while (isOpen()) {
             try {
-                server.accept().use { socket ->
+                server.accept().let socketScope@{ socket ->
+                    var handedOff = false
+                    try {
                     client.set(socket)
-                    if (!isOpen()) return@use
-                    val requestDeadline = System.nanoTime() + 1_500_000_000L
+                    if (!isOpen()) return@socketScope
+                    var requestDeadline = System.nanoTime() + 1_500_000_000L
                     val input = DataInputStream(object : FilterInputStream(socket.getInputStream()) {
                         private fun limitRead() {
                             val remaining = requestDeadline - System.nanoTime()
@@ -86,11 +94,52 @@ internal class UsbPeerSession(
                     })
                     val output = DataOutputStream(socket.getOutputStream())
                     val provided = ByteArray(expected.size).also(input::readFully)
-                    if (!MessageDigest.isEqual(provided, expected)) return@use
+                    if (!MessageDigest.isEqual(provided, expected)) return@socketScope
                     val command = input.readUnsignedByte()
                     val length = input.readInt()
-                    if (length !in 0..LIMIT) return@use
-                    if (command in setOf(3, 5) && length == 0) {
+                    if (length !in 0..LIMIT) return@socketScope
+                    if (command == 9) {
+                        val open = serialOpen.get()
+                        val id = if (length in 7..UsbForwardProtocol.MAX_IDENTITY) {
+                            UsbForwardProtocol.parseIdentity(ByteArray(length).also(input::readFully))
+                        } else null
+                        if (open == null || id == null || !serialSocket.compareAndSet(null, socket)) {
+                            output.writeInt(-1)
+                        } else {
+                            handedOff = true
+                            Thread({
+                                try {
+                                    socket.use {
+                                        val channel = if (isOpen()) open(id) else null
+                                        if (channel == null) output.writeInt(-1)
+                                        else channel.use serial@{
+                                            if (!isOpen() || !channel.valid()) return@serial
+                                            output.writeInt(0)
+                                            val stopAt = System.nanoTime() + 120_000_000_000L
+                                            while (isOpen() && channel.valid() && System.nanoTime() < stopAt) {
+                                                requestDeadline = minOf(stopAt, System.nanoTime() + 2_000_000_000L)
+                                                val op = input.readUnsignedByte()
+                                                if (op == 0) break
+                                                if (op !in 1..2) break
+                                                val count = input.readUnsignedShort()
+                                                if (count !in 1..4096) break
+                                                val bytes = ByteArray(count)
+                                                if (op == 2) input.readFully(bytes)
+                                                val n = channel.transfer(op == 1, bytes)
+                                                if (!isOpen() || !channel.valid()) break
+                                                output.writeInt(n)
+                                                if (n !in 0..count) break
+                                                if (op == 1 && n > 0) output.write(bytes, 0, n)
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    // An unplug, timeout or abandoned PTY releases the interface.
+                                } finally { serialSocket.compareAndSet(socket, null) }
+                            }, "Sunshine-USB-Serial").apply { isDaemon = true; start() }
+                            return@socketScope
+                        }
+                    } else if (command in setOf(3, 5) && length == 0) {
                         val response = if (isOpen()) (if (command == 3) offered else offeredText).getAndSet(null) else null
                         output.writeInt(response?.size ?: -1)
                         if (response != null) output.write(response)
@@ -140,6 +189,9 @@ internal class UsbPeerSession(
                         output.writeInt(if (accepted && isOpen()) 0 else -1)
                     }
                     output.flush()
+                    } finally {
+                        if (!handedOff) socket.close()
+                    }
                 }
             } catch (_: SocketTimeoutException) {
                 // Periodically check expiry independently of Android UI lifecycle.
@@ -154,6 +206,8 @@ internal class UsbPeerSession(
         active.set(false)
         runCatching { server.close() }
         runCatching { client.getAndSet(null)?.close() }
+        runCatching { serialSocket.getAndSet(null)?.close() }
+        serialOpen.set(null)
         synchronized(dapLock) { dap = null }
         synchronized(usbLock) {
             (usb?.peer as? Closeable)?.close()
