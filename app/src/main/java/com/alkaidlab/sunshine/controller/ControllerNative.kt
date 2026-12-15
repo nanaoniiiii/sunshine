@@ -4,6 +4,9 @@ package com.alkaidlab.sunshine.controller
 object ControllerNative {
     external fun devices(): Array<String>
     external fun open(path: String): Int
+    /** Descriptors: path|name|decimal VID|decimal PID|relative or pogo. */
+    external fun usbPointers(): Array<String>
+    external fun openUsbPointer(path: String, vid: Int, pid: Int): Int
     external fun close(fd: Int)
     external fun grab(fd: Int, enabled: Boolean): Boolean
     external fun read(fd: Int): IntArray
@@ -15,4 +18,7 @@ object ControllerNative {
     external fun createGamepad(id: Int): Int
     external fun writeGamepad(fd: Int, buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float): Boolean
     external fun destroyGamepad(fd: Int)
+    /** Release the returned virtual device with destroyGamepad(fd). */
+    external fun createUsbVirtualMouse(): Int
+    external fun writeUsbVirtualMouse(fd: Int, dx: Int, dy: Int, wheel: Int, hwheel: Int, changedButton: Int, down: Boolean): Boolean
 }

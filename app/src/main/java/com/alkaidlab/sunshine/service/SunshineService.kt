@@ -368,6 +368,8 @@ class SunshineService : Service() {
         catch (error: RuntimeException) {
             SunshineLogManager.log("CONTROLLER_WARN", "Controller startup failed: ${error.message}")
         }
+        try { com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.start(this) }
+        catch (error: RuntimeException) { SunshineLogManager.log("USB_WARN", "USB pointer startup failed: ${error.message}") }
     }
 
     private fun initAndStartServers() {
@@ -523,6 +525,7 @@ class SunshineService : Service() {
         discovery.close { cleanup -> discoveryExecutor.execute { cleanup() } }
         releaseStartupWake()
         com.alkaidlab.sunshine.controller.ControllerAdapter.stop()
+        com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.stop()
         engineClient.stop()
         SunshineRuntimeManager.getInstance().engineClient = null
         SunshineRuntimeManager.getInstance().captureRecovery = null

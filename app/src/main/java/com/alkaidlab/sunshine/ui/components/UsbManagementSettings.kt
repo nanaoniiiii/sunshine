@@ -25,6 +25,7 @@ internal fun UsbManagementSettings() {
     var enabled by remember { mutableStateOf(preferences.getBoolean("enabled", false)) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    val pointerStatus by com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.status.collectAsState()
     val manager = remember(context) { UsbDapProbe.manager(context) }
     val scope = rememberCoroutineScope()
     val action = context.packageName + ".USB_DAP_PERMISSION"
@@ -64,10 +65,12 @@ internal fun UsbManagementSettings() {
     SectionCard("\u5f00\u53d1\u8005\u9009\u9879", Icons.Default.Build) {
         SettingSwitch("USB \u7ba1\u7406", "手动开启 DAPLink、USB 键鼠／触摸板及中英文文本同步", enabled, !busy) { next ->
             preferences.edit().putBoolean("enabled", next).apply()
+            com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.changed(context)
             enabled = next
             status = ""
         }
         if (enabled) {
+            Text(pointerStatus)
             Button(enabled = !busy, onClick = {
                 val usb = manager
                 val device = usb?.let(UsbDapProbe::find)
