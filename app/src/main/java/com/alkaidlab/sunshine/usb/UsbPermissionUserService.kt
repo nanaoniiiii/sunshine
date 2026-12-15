@@ -72,6 +72,8 @@ internal class UsbPermissionReflection(binder: IBinder) {
     private val proxy = Class.forName("android.hardware.usb.IUsbManager\$Stub")
         .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: error("No USB service")
 
+    // This compatibility path runs only in the authorized shell user service, not the Android app process.
+    @android.annotation.SuppressLint("SoonBlockedPrivateApi")
     fun devicesInShell(): Map<String, UsbDevice> {
         check(Process.myUid() == 2000)
         val devices = Bundle()
