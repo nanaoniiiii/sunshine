@@ -3,11 +3,12 @@ package com.alkaidlab.sunshine.usb
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.util.Log
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Only the tested CDC data interfaces; never claim the control, JTAG, or DAP interface. */
+/** Only the tested CDC ACM pairs; never claim JTAG or DAP interfaces. */
 internal object UsbCdcSerial {
     private val rates = setOf(2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
     data class Coding(val baud: Int, val dataBits: Int, val parity: Int, val stop: Int) {
@@ -34,6 +35,39 @@ internal object UsbCdcSerial {
         else -> null
     }
 
+    /** cdc_acm probes through the control interface, so it must be released last. */
+    internal class Claims(
+        private val claim: (control: Boolean, force: Boolean) -> Boolean,
+        private val release: (control: Boolean) -> Unit,
+    ) {
+        private var control = false
+        private var data = false
+
+        fun acquire(): Boolean {
+            control = claim(true, true)
+            if (!control) {
+                // Android's force path may have detached before its retry failed.
+                // Recover only if a non-forcing claim succeeds, so release can reconnect.
+                control = claim(true, false)
+                return false
+            }
+            data = claim(false, true)
+            if (!data) {
+                data = claim(false, false)
+                return false
+            }
+            return true
+        }
+
+        fun release() {
+            try {
+                if (data) { data = false; release(false) }
+            } finally {
+                if (control) { control = false; release(true) }
+            }
+        }
+    }
+
     fun open(manager: UsbManager, device: UsbDevice, coding: Coding? = null, valid: () -> Boolean): Channel? {
         val id = dataInterface(device.vendorId, device.productId) ?: return null
         val interfaces = (0 until device.interfaceCount).map(device::getInterface)
@@ -46,33 +80,27 @@ internal object UsbCdcSerial {
         if (endpoints.size != 2 || endpoints.any { it.type != UsbConstants.USB_ENDPOINT_XFER_BULK }) return null
         val rx = endpoints.singleOrNull { it.direction == UsbConstants.USB_DIR_IN } ?: return null
         val tx = endpoints.singleOrNull { it.direction == UsbConstants.USB_DIR_OUT } ?: return null
+        if (coding != null && (coding.baud !in rates || coding.dataBits !in 7..8 ||
+                coding.parity !in 0..2 || coding.stop !in setOf(0, 2))) return null
         if (!valid()) return null
         val connection = manager.openDevice(device) ?: return null
-        var controlClaimed = false
-        var dataClaimed = false
+        val claims = Claims(
+            claim = { isControl, force ->
+                valid() && connection.claimInterface(if (isControl) control else data, force)
+            },
+            release = { isControl ->
+                val iface = if (isControl) control else data
+                if (!connection.releaseInterface(iface)) {
+                    Log.w("SunshineUsb", "CDC release failed for interface ${iface.id}; kernel rebind not confirmed")
+                }
+            },
+        )
         var keep = false
         fun release() {
-            try {
-                // Reattach the CDC driver after both claims have been released.
-                if (dataClaimed) connection.releaseInterface(data)
-            } finally {
-                try { if (controlClaimed) connection.releaseInterface(control) }
-                finally { connection.close() }
-            }
+            try { claims.release() } finally { connection.close() }
         }
         try {
-            if (coding != null) {
-                if (coding.baud !in rates || coding.dataBits !in 7..8 || coding.parity !in 0..2 ||
-                    coding.stop !in setOf(0, 2) || !valid()) return null
-                // A CDC control request addresses the ACM control interface. On
-                // cdc_acm-bound devices claim precisely that interface only for
-                // this explicitly configured session. Never alter modem lines.
-                controlClaimed = connection.claimInterface(control, true)
-                if (!controlClaimed) return null
-            }
-            if (!valid()) return null
-            dataClaimed = connection.claimInterface(data, true)
-            if (!dataClaimed) return null
+            if (!claims.acquire() || !valid()) return null
             if (coding != null) {
                 if (!valid()) return null
                 val requested = coding.bytes()
