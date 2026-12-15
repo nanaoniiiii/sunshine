@@ -34,7 +34,7 @@ class UsbPermissionUserService(private val context: Context) : IUsbPermissionSer
             val usb = UsbPermissionReflection(raw)
             // App-context UsbManager may attach Sunshine's package attribution to a shell
             // call. Enumerate with the platform binder directly; this method accepts no package.
-            fun list() = usb.devices()
+            fun list() = usb.devicesInShell()
             fun current(devices: Map<String, UsbDevice>) = devices[deviceName]?.takeIf {
                 it.deviceId == deviceId && it.vendorId == vendorId && it.productId == productId
             }
@@ -72,13 +72,30 @@ internal class UsbPermissionReflection(binder: IBinder) {
     private val proxy = Class.forName("android.hardware.usb.IUsbManager\$Stub")
         .getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: error("No USB service")
 
-    fun devices(): Map<String, UsbDevice> {
+    fun devicesInShell(): Map<String, UsbDevice> {
+        check(Process.myUid() == 2000)
         val devices = Bundle()
         api.getMethod("getDeviceList", Bundle::class.java).invoke(proxy, devices)
-        @Suppress("DEPRECATION")
-        return devices.keySet().mapNotNull { key ->
-            devices.getParcelable<UsbDevice>(key)?.let { key to it }
-        }.toMap()
+        return synchronized(shellUsbDecodeLock) {
+            val activityThread = Class.forName("android.app.ActivityThread")
+            val thread = activityThread.getMethod("currentActivityThread").invoke(null)
+            val systemFlag = if (thread != null && activityThread.getMethod("isSystem").invoke(null) == true) {
+                activityThread.getDeclaredField("mSystemThread").apply { isAccessible = true }
+            } else null
+            // Shizuku starts its dedicated client via ActivityThread.systemMain().
+            // UsbDevice expects a remote serial-reader binder everywhere except
+            // system_server. Temporarily identify this shell as a client only
+            // while unparceling the service's reply; never read its serial number.
+            systemFlag?.setBoolean(thread, false)
+            try {
+                @Suppress("DEPRECATION")
+                devices.keySet().mapNotNull { key ->
+                    devices.getParcelable<UsbDevice>(key)?.let { key to it }
+                }.toMap()
+            } finally {
+                systemFlag?.setBoolean(thread, true)
+            }
+        }
     }
 
     fun grant(packageName: String, uid: Int, verifiedDevice: () -> UsbDevice?): Boolean {
@@ -94,5 +111,9 @@ internal class UsbPermissionReflection(binder: IBinder) {
         if (extended != null) extended.invoke(proxy, device, packageName, uid, false)
         else legacy!!.invoke(proxy, device, uid)
         return true
+    }
+
+    private companion object {
+        val shellUsbDecodeLock = Any()
     }
 }
