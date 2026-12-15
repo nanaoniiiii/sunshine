@@ -1,6 +1,9 @@
 package com.alkaidlab.sunshine.service
 
 import android.app.Notification
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -190,10 +193,52 @@ class SunshineService : Service() {
     }
 
     private fun releaseStartupWake() { if (startupWake.isHeld) startupWake.release() }
+    private var waitingForFirstUnlock = false
+    private var watchingUnlock = false
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_USER_PRESENT || !waitingForFirstUnlock) return
+            waitingForFirstUnlock = false
+            serviceScope.launch(Dispatchers.Main.immediate) {
+                // An earlier locked attempt can have timed out and entered
+                // BootCaptureBootstrap's short retry backoff.
+                delay(5500)
+                if (isRunning && ServiceStartupSettings.read(this@SunshineService).instantConnect &&
+                    SunshineRuntimeManager.getInstance().getMediaProjection() == null) {
+                    if (getSystemService(KeyguardManager::class.java).isDeviceLocked) waitingForFirstUnlock = true
+                    else prepareAutomaticCapture()
+                }
+            }
+        }
+    }
+
+    private fun prepareAutomaticCapture() {
+        if (!ServiceStartupSettings.read(this).instantConnect ||
+            SunshineRuntimeManager.getInstance().getMediaProjection() != null) {
+            waitingForFirstUnlock = false
+            releaseStartupWake()
+            return
+        }
+        waitingForFirstUnlock = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        startupWake.acquire(90000)
+        bootCapture.prepare {
+            if (SunshineRuntimeManager.getInstance().getMediaProjection() != null) waitingForFirstUnlock = false
+            else if (ServiceStartupSettings.read(this).instantConnect && getSystemService(KeyguardManager::class.java).isDeviceLocked)
+                waitingForFirstUnlock = true
+            releaseStartupWake()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(this, unlockReceiver,
+                IntentFilter(Intent.ACTION_USER_PRESENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            watchingUnlock = true
+        } catch (error: RuntimeException) {
+            SunshineLogManager.log("BOOT", "Unlock receiver unavailable: " + error.javaClass.simpleName)
+        }
         SunshineRuntimeManager.getInstance().initialize(this)
         SunshineRuntimeManager.getInstance().engineClient = engineClient
         SunshineRuntimeManager.getInstance().captureRecovery = bootCapture
@@ -225,7 +270,7 @@ class SunshineService : Service() {
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                     ensureHostStarted()
                     if (ServiceStartupSettings.read(this@SunshineService).instantConnect)
-                        bootCapture.prepare(::releaseStartupWake)
+                        prepareAutomaticCapture()
                 } catch (error: RuntimeException) {
                     SunshineLogManager.log("RECOVERY", "Background host restart rejected: ${error.javaClass.simpleName}")
                     stopSelf()
@@ -252,7 +297,7 @@ class SunshineService : Service() {
                         startForeground(NOTIFICATION_ID, buildNotification("正在恢复 Sunshine 串流服务…"),
                             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                         ensureHostStarted()
-                        if (ServiceStartupSettings.read(this).instantConnect) bootCapture.prepare(::releaseStartupWake)
+                        if (ServiceStartupSettings.read(this).instantConnect) prepareAutomaticCapture()
                     } else {
                         stopSelf()
                         return START_NOT_STICKY
@@ -268,8 +313,6 @@ class SunshineService : Service() {
             ACTION_START -> {
                 val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
                 val automatic = resultData == null && (intent == null || intent.getBooleanExtra(EXTRA_AUTOMATIC_CAPTURE, false))
-                if (automatic && ServiceStartupSettings.read(this).instantConnect &&
-                    SunshineRuntimeManager.getInstance().getMediaProjection() == null) startupWake.acquire(90000)
                 // Android 14 requires consent before a mediaProjection foreground service.
                 val foregroundType = if (resultData != null || SunshineRuntimeManager.getInstance().getMediaProjection() != null) {
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -300,7 +343,7 @@ class SunshineService : Service() {
 
                 updateNotification(buildStatusString(refreshNetworkAddresses()))
                 if (automatic) {
-                    bootCapture.prepare(::releaseStartupWake)
+                    prepareAutomaticCapture()
                 }
             }
         }
@@ -450,6 +493,13 @@ class SunshineService : Service() {
         if (ServiceStartupSettings.read(this).keepAlive) {
             SunshineLogManager.log("SERVICE", "UI task removed; retaining sticky host service")
             if (!isRunning) ensureHostStarted()
+            // Xiaomi can launch a new Service solely to deliver task removal;
+            // no ACTION_START is supplied in that process. Restore capture,
+            // not just the engine, when the user enabled instant-connect.
+            if (ServiceStartupSettings.read(this).instantConnect &&
+                SunshineRuntimeManager.getInstance().getMediaProjection() == null) {
+                prepareAutomaticCapture()
+            }
         } else stopSelf()
     }
 
@@ -457,6 +507,11 @@ class SunshineService : Service() {
         super.onDestroy()
         isRunning = false
         serviceScope.cancel()
+        if (watchingUnlock) {
+            try { unregisterReceiver(unlockReceiver) } catch (_: RuntimeException) {}
+            watchingUnlock = false
+        }
+        waitingForFirstUnlock = false
         management.close()
         discoveryChanges.close()
         if (watchingNetworks) {

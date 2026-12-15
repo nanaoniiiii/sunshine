@@ -16,6 +16,14 @@ Recover a recreated notification-only foreground service if keep-alive is enable
 
 ## Candidate evidence
 
-Release unit tests (309), lint and APK packaging pass. The candidate installed over the original APK with matching signing certificate. On the Xiaomi device the management API returned captureAuthorized=true, backgroundLaunchAllowed=true, engineReady=true and captureReady=true. The device then locked before the instant-connect setting could be toggled; enablement, task removal recovery, actual client reconnection and cold boot are not yet verified.
+Release unit tests (309), lint and APK packaging pass. The candidate installed over the original APK with matching signing certificate. On the Xiaomi device the management API returned captureAuthorized=true, backgroundLaunchAllowed=true, engineReady=true and captureReady=true. After the owner unlocked the phone, instant-connect was enabled successfully (instantConnect=true, keepAlive=true, startOnBoot=true).
 
 Android/OEM policies can still stop or disallow background services. Do not override explicit force-stop or system prompts. If the platform refuses silent projection, visible user consent is required.
+
+## Follow-up real-device verification
+
+- First task-removal test: Xiaomi recreated a fresh host and engine; ports opened, but captureReady was false. This exposed a second path: the recreated process received onTaskRemoved without ACTION_START. The follow-up starts automatic capture on that path and retries after the first unlock when necessary.
+- With the final candidate, MY_PACKAGE_REPLACED started the service and capture without opening the main activity. At 18:27:22 the engine connected, the fresh MediaProjection was set, and AUTO_CAPTURE reported ready.
+- At 18:28:00 actual swiping away Sunshine's recent-task card killed and recreated its process. New process logs showed UI task removal, engine connection, background capture preparation, MediaProjection set and capture ready within approximately 0.33 seconds. At 2, 7 and 17 seconds the API reported all readiness fields true and ports 47989, 47984, 48010 reachable.
+- Windows Moonlight re-paired and connected without reopening the Xiaomi Sunshine home. When the phone was dozing/locked it connected but generated no video frames, consistent with the display being asleep. Waking the display without bypassing the lock and reconnecting produced HEVC video at 59.9–60.0 FPS: encoded frames increased from 170 to 290, video data packets 4318 to 5922 and encoded bytes 5,787,887 to 7,938,677 over two seconds. No encoder error. The test client was then closed.
+- Full hardware reboot/first unlock is still pending explicit owner approval. The package-replaced receiver and actual task removal were tested; this is not a claim of cold-boot validation.
