@@ -32,7 +32,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         val status = state.asStateFlow()
 
         fun authorized(context: Context): Boolean {
-            if (Build.VERSION.SDK_INT !in 29..33) return false
+            if (!HostRecoveryPolicy.supportsSavedProjectionGrant(Build.VERSION.SDK_INT)) return false
             return try {
                 context.getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow(
                     "android:project_media", Process.myUid(), context.packageName
@@ -41,12 +41,19 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         }
 
         suspend fun configure(context: Context) = withContext(Dispatchers.IO) {
-            check(Build.VERSION.SDK_INT in 29..33) { "当前免确认开机录屏支持 Android 10–13" }
+            check(HostRecoveryPolicy.supportsSavedProjectionGrant(Build.VERSION.SDK_INT)) { "需要 Android 10 或更新版本" }
+            // Always request a fresh projection token. The system decides
+            // whether it honors the user's configured persistent grant.
             if (PrivilegedShell.available()) {
-                for (op in listOf("PROJECT_MEDIA", "SYSTEM_ALERT_WINDOW", "RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND")) {
-                    check(PrivilegedShell.run(arrayOf("cmd", "appops", "set", "--user", "0", context.packageName, op, "allow")) != null) {
-                        "后台授权未完成，请检查 Shizuku 后重试"
-                    }
+                if (!authorized(context)) {
+                    PrivilegedShell.run(arrayOf("cmd", "appops", "set", "--user", "0", context.packageName, "PROJECT_MEDIA", "allow"))
+                }
+                if (!Settings.canDrawOverlays(context)) {
+                    PrivilegedShell.run(arrayOf("cmd", "appops", "set", "--user", "0", context.packageName, "SYSTEM_ALERT_WINDOW", "allow"))
+                }
+                // An OEM may not implement every optional background AppOp.
+                for (op in listOf("RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND")) {
+                    PrivilegedShell.run(arrayOf("cmd", "appops", "set", "--user", "0", context.packageName, op, "allow"))
                 }
                 PrivilegedShell.run(arrayOf("cmd", "deviceidle", "whitelist", "+${context.packageName}"))
             }

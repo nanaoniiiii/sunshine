@@ -77,7 +77,7 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                 }
                 SettingSwitch("服务常驻与异常恢复", "保留运行通知，服务被系统回收后自动重建；主动停止服务时不自行重开",
                     startup.keepAlive, !startupSaving && !startup.instantConnect) { viewModel.setServiceStartup(keepAlive = it) }
-                Text("开机即连包含服务常驻。Android 10–13 首次启用需通过 Shizuku 完成一次后台录屏授权；开机录屏无需再次打开管理器。远程操作仍需 Shizuku 服务可用。",
+                Text("开机即连包含服务常驻。首次启用需完成后台录屏与悬浮窗授权；每次录屏都向系统申请新会话，新版 Android 或厂商系统可能仍需确认。小米等设备还需允许自启动及后台运行。远程操作仍需 Shizuku 可用。",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
             } }
             if (saveError != null) item { SectionCard("设置未保存", Icons.Default.ErrorOutline) {

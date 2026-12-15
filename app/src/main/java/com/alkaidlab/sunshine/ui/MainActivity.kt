@@ -206,7 +206,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                mediaProjectionLauncher.launch(if (Build.VERSION.SDK_INT >= 34)
+                    mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                else mpm.createScreenCaptureIntent())
             } catch (error: Exception) {
                 projectionRequestPending = false
                 if (error is kotlinx.coroutines.CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
