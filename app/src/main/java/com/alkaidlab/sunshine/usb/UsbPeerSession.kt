@@ -3,6 +3,7 @@ package com.alkaidlab.sunshine.usb
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.Closeable
+import java.io.FilterInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -15,8 +16,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** One explicitly opened local pairing. Any transfer remains private to this session. */
-internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
-    private val deadline = System.nanoTime() + lifetimeMs.coerceIn(100,120_000) * 1_000_000
+internal class UsbPeerSession(
+    lifetimeMs: Long? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
+) : Closeable {
+    private val deadline = lifetimeMs?.let { nanoTime() + it.coerceIn(100, 120_000) * 1_000_000 }
     enum class Kind { TEXT, CLIPBOARD }
     data class Transfer(val kind: Kind, val text: String)
 
@@ -30,10 +34,12 @@ internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
     private val incoming = AtomicReference<Transfer?>()
     private val offered = AtomicReference<ByteArray?>()
     private val offeredText = AtomicReference<ByteArray?>()
-    private val dap = AtomicReference<((ByteArray) -> ByteArray?)?>()
+    private class DapGrant(val exchange: (ByteArray) -> ByteArray?)
+    private val dapLock = Any()
+    private var dap: DapGrant? = null
     private val worker = Thread(::serve, "Sunshine-USB-Peer").apply { isDaemon = true; start() }
 
-    fun isOpen() = active.get() && System.nanoTime() < deadline
+    fun isOpen() = active.get() && (deadline == null || nanoTime() - deadline < 0)
     fun take(): Transfer? = if (isOpen()) incoming.getAndSet(null) else null
     fun offerClipboard(text: String) = offer(offered, text)
     fun offerText(text: String) = text.isNotEmpty() && offer(offeredText, text)
@@ -46,8 +52,7 @@ internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
     }
 
     fun allowDap(exchange: ((ByteArray) -> ByteArray?)?) {
-        dap.set(if (active.get()) exchange else null)
-        if (!active.get()) dap.set(null)
+        synchronized(dapLock) { dap = if (isOpen()) exchange?.let(::DapGrant) else null }
     }
 
     private fun serve() {
@@ -56,8 +61,22 @@ internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
                 server.accept().use { socket ->
                     client.set(socket)
                     if (!isOpen()) return@use
-                    socket.soTimeout = 1500
-                    val input = DataInputStream(socket.getInputStream())
+                    val requestDeadline = System.nanoTime() + 1_500_000_000L
+                    val input = DataInputStream(object : FilterInputStream(socket.getInputStream()) {
+                        private fun limitRead() {
+                            val remaining = requestDeadline - System.nanoTime()
+                            if (remaining <= 0) throw SocketTimeoutException("USB peer frame deadline")
+                            socket.soTimeout = ((remaining + 999_999) / 1_000_000).toInt()
+                        }
+                        override fun read(): Int {
+                            limitRead()
+                            return super.read()
+                        }
+                        override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                            limitRead()
+                            return super.read(bytes, offset, length)
+                        }
+                    })
                     val output = DataOutputStream(socket.getOutputStream())
                     val provided = ByteArray(expected.size).also(input::readFully)
                     if (!MessageDigest.isEqual(provided, expected)) return@use
@@ -70,16 +89,22 @@ internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
                         if (response != null) output.write(response)
                     } else if (command == 4 && length in 1..1024) {
                         val request = ByteArray(length).also(input::readFully)
-                        val response = if (isOpen()) runCatching { dap.get()?.invoke(request) }.getOrNull() else null
-                        val valid = response?.takeIf { it.size in 1..1024 }
-                        output.writeInt(valid?.size ?: -1)
-                        if (valid != null) output.write(valid)
+                        val grant = synchronized(dapLock) { if (isOpen()) dap else null }
+                        val response = grant?.let { runCatching { it.exchange(request) }.getOrNull() }
+                        // Never publish bytes computed by a revoked or replaced grant.
+                        synchronized(dapLock) {
+                            val valid = response?.takeIf { grant === dap && isOpen() && it.size in 1..1024 }
+                            output.writeInt(valid?.size ?: -1)
+                            if (valid != null) output.write(valid)
+                        }
                     } else if (command in 1..2 && length > 0) {
                         val bytes = ByteArray(length).also(input::readFully)
                         val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
                         val message = Transfer(if (command == 1) Kind.TEXT else Kind.CLIPBOARD, text)
-                        output.writeInt(if (isOpen() && incoming.compareAndSet(null, message)) 0 else -1)
+                        val accepted = isOpen() && incoming.compareAndSet(null, message)
+                        if (!isOpen()) incoming.compareAndSet(message, null)
+                        output.writeInt(if (accepted && isOpen()) 0 else -1)
                     }
                     output.flush()
                 }
@@ -96,7 +121,7 @@ internal class UsbPeerSession(lifetimeMs: Long = 120_000L) : Closeable {
         active.set(false)
         runCatching { server.close() }
         runCatching { client.getAndSet(null)?.close() }
-        dap.set(null)
+        synchronized(dapLock) { dap = null }
         incoming.set(null)
         offered.set(null)
         offeredText.set(null)

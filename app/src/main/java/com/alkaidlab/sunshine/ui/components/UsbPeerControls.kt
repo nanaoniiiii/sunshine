@@ -2,13 +2,11 @@ package com.alkaidlab.sunshine.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.hardware.usb.UsbManager
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import androidx.compose.ui.platform.LocalView
 import com.alkaidlab.sunshine.engine.InputBroker
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
-import com.alkaidlab.sunshine.service.UsbDapProbe
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -17,9 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.text.selection.SelectionContainer
 import com.alkaidlab.sunshine.usb.UsbPeerSession
+import com.alkaidlab.sunshine.usb.UsbPeerManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -27,57 +25,40 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun UsbPeerControls() {
     val context = LocalContext.current
-    var peer by remember { mutableStateOf<UsbPeerSession?>(null) }
-    var pending by remember { mutableStateOf<UsbPeerSession.Transfer?>(null) }
+    val peer by UsbPeerManager.session.collectAsState()
+    val pending by UsbPeerManager.pending.collectAsState()
     var status by remember { mutableStateOf("") }
     var outboundText by remember(peer) { mutableStateOf("") }
     var allowDap by remember { mutableStateOf(false) }
-    var dapAllowed by remember(peer) { mutableStateOf(false) }
+    val dapAllowed by UsbPeerManager.dapAllowed.collectAsState()
     val session = peer
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val runtime = remember { SunshineRuntimeManager.getInstance() }
     val display by runtime.virtualScreenState.collectAsState()
-    DisposableEffect(owner, session) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && session != null) {
-                session.allowDap(null)
-                dapAllowed = false
-                allowDap = false
-            }
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            session?.close()
-        }
-    }
     LaunchedEffect(session) {
-        if (session != null) {
-            while (session.isOpen()) {
-                if (pending == null && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) pending = session.take()
-                delay(200)
-            }
-            pending = null
-            peer = null
-            status = "会话已超时关闭"
+        while (session?.isOpen() == true) {
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                UsbPeerManager.collectPending()
+            delay(200)
         }
     }
     if (session == null) {
         Button(onClick = {
             status = ""
-            runCatching { UsbPeerSession() }.onSuccess { peer = it }.onFailure { status = "无法开启本机对端会话" }
+            if (!UsbPeerManager.open(context)) status = "无法开启本机对端会话"
         }) { Text("开启本机／USB ADB 会话") }
     } else {
         SelectionContainer { Text("本机端口：" + session.port + " ／配对令牌：" + session.token) }
-        Text("会话有效期 2 分钟；切到后台会撤销 DAPLink 授权")
+        Text("长期授权：离开页面或切到后台仍可用，关闭会话／USB 管理时停止")
+        Text("DAPLink 拔出或撤销系统 USB 权限时停止转发；文本和剪贴板仍需明确确认")
         OutlinedTextField(value = outboundText, onValueChange = { outboundText = it.take(UsbPeerSession.LIMIT) })
         Button(onClick = {
             status = if (session.offerText(outboundText)) "文本已准备好，对端可读取一次" else "文本为空或过长"
             if (status == "文本已准备好，对端可读取一次") outboundText = ""
         }) { Text("共享一次输入的文本") }
-        Button(onClick = { session.close(); pending = null; peer = null; status = "" }) { Text("关闭会话") }
+        Button(onClick = { UsbPeerManager.close(); status = "" }) { Text("关闭会话") }
         Button(onClick = {
             val manager = context.getSystemService(ClipboardManager::class.java)
             val text = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
@@ -85,8 +66,7 @@ internal fun UsbPeerControls() {
         }) { Text("共享一次当前剪贴板") }
         Button(onClick = {
             if (dapAllowed) {
-                session.allowDap(null)
-                dapAllowed = false
+                UsbPeerManager.revokeDap()
             } else allowDap = true
         }) { Text(if (dapAllowed) "停止转发 DAPLink" else "授权当前对端使用 DAPLink") }
         if (allowDap) AlertDialog(
@@ -97,15 +77,10 @@ internal fun UsbPeerControls() {
             confirmButton = {
                 Button(onClick = {
                     allowDap = false
-                    val usb = UsbDapProbe.manager(context)
-                    val device = usb?.let(UsbDapProbe::find)
-                    if (usb == null || device == null || !usb.hasPermission(device)) {
+                    if (!UsbPeerManager.authorizeDap()) {
                         status = "请连接 DAPLink，并先通过读取固件版本授权"
-                    } else {
-                        session.allowDap { command -> UsbDapProbe.exchange(usb, device, command) }
-                        dapAllowed = true
-                    }
-                }) { Text("授权本次会话") }
+                    } else status = "DAPLink 已长期授权，拔出设备或主动停止时撤销"
+                }) { Text("长期授权当前对端") }
             }
         )
         pending?.let { transfer ->
@@ -141,7 +116,7 @@ internal fun UsbPeerControls() {
                             }
                             status = "已写入剪贴板并向第二屏发送粘贴键；目标应用若不支持，请手动粘贴"
                         }
-                        pending = null
+                        UsbPeerManager.discardPending()
                     }
                 }) { Text("输入到当前可控第二屏") }
             }
@@ -149,10 +124,10 @@ internal fun UsbPeerControls() {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
                     ClipData.newPlainText("Sunshine", transfer.text)
                 )
-                pending = null
+                UsbPeerManager.discardPending()
                 status = "已复制，可到目标应用粘贴"
             }) { Text("写入 Android 剪贴板") }
-            Button(onClick = { pending = null }) { Text("丢弃") }
+            Button(onClick = { UsbPeerManager.discardPending() }) { Text("丢弃") }
         }
     }
     if (status.isNotBlank()) Text(status)
