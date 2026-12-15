@@ -6,6 +6,7 @@ import android.hardware.display.VirtualDisplay
 import android.hardware.display.DisplayManager
 import android.graphics.Point
 import android.view.Display
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
@@ -517,13 +518,20 @@ class SunshineRuntimeManager private constructor() {
         }
     }
 
+    @Synchronized
     fun setMediaProjection(projection: MediaProjection?) {
+        if (mediaProjection !== projection) {
+            pauseAudioCapture()
+            audioRetryCount = 0
+        }
         this.mediaProjection = projection
         engineClient?.setCaptureAuthorized(projection != null)
         SunshineLogManager.log("MEDIA_PROJ", if (projection != null) "MediaProjection set" else "MediaProjection cleared")
         if (projection != null && activeSessions.isNotEmpty()) captureHandler.post {
-            activeSessions.toList().forEach { attachCurrentStreamSurface(it.videoThreadId, it.startTime) }
-            activeSessions.firstOrNull { it.audioEnabled }?.let { startAudioCapture() }
+            if (mediaProjection !== projection) return@post
+            val sessions = activeSessions.toList()
+            sessions.maxOfOrNull { it.audioPacketDurationMs }?.let { startAudioCapture(it) }
+            sessions.forEach { attachCurrentStreamSurface(it.videoThreadId, it.startTime) }
         }
     }
 
@@ -772,7 +780,9 @@ class SunshineRuntimeManager private constructor() {
 
     @Synchronized
     fun onStreamStarted(width: Int, height: Int, fps: Int, packetDuration: Int, surface: Surface,
-                        shouldSendAudio: Boolean, callerThreadId: Long, appId: Int = 1, clientId: String = "", clientAddress: String = "") {
+                        callerThreadId: Long, appId: Int = 1, clientId: String = "", clientAddress: String = "") {
+        val audioPacketDuration = packetDuration.takeIf { it in 1..100 } ?: 10
+        if (activeSessions.isEmpty()) audioRetryCount = 0
         val sessionIndex = activeSessions.size + 1
         reloadConfig()
         val peerIps = detectConnectedPeerIps()
@@ -788,7 +798,7 @@ class SunshineRuntimeManager private constructor() {
             }
         } catch (_: Exception) { null }
         val cName = pairedName ?: if (cIp != "127.0.0.1") "Moonlight ($cIp)" else "Moonlight Client #$sessionIndex"
-        SunshineLogManager.log("STREAM", "Stream started ($cName, tid=$callerThreadId): ${width}x$height @ ${fps}fps, packetDuration=${packetDuration}ms, audio=$shouldSendAudio")
+        SunshineLogManager.log("STREAM", "Stream started ($cName, tid=$callerThreadId): ${width}x$height @ ${fps}fps, audioPacketDuration=${audioPacketDuration}ms")
 
         lastWidth = width
         lastHeight = height
@@ -818,7 +828,7 @@ class SunshineRuntimeManager private constructor() {
             startTime = System.currentTimeMillis(),
             surface = surface,
             videoThreadId = callerThreadId,
-            audioEnabled = shouldSendAudio,
+            audioPacketDurationMs = audioPacketDuration,
             appId = appId, clientUuid = clientId.takeIf { it.isNotBlank() }, appName = selectedApp?.name
         )
         if (selectedApp?.singleApp == true && !selectedApp.cmd.isNullOrBlank()) ensureAppGuard()?.attach(callerThreadId, selectedApp.cmd)
@@ -830,16 +840,10 @@ class SunshineRuntimeManager private constructor() {
 
         // Codec rotation may replace the initial Surface before this task runs.
         captureHandler.post {
-            attachCurrentStreamSurface(callerThreadId, session.startTime)
             if (activeSessions.none { it.videoThreadId == callerThreadId && it.startTime == session.startTime }) return@post
+            startAudioCapture(session.audioPacketDurationMs)
+            attachCurrentStreamSurface(callerThreadId, session.startTime)
             displayModeChanges.trySend(Unit)
-
-            // Start Audio capture if requested
-            if (shouldSendAudio) {
-                startAudioCapture(packetDuration)
-            } else {
-                SunshineLogManager.log("AUDIO", "Client requested no audio")
-            }
         }
     }
 
@@ -916,9 +920,9 @@ class SunshineRuntimeManager private constructor() {
             stopTelemetryLoop()
             streamStartTime = 0L
             restoreFullscreenIfIdle()
-            // Preserve projection/display/recorder, but stop draining audio while idle.
+            // Preserve projection/display, but release the playback mix while idle.
+            pauseAudioCapture()
         }
-        if (activeSessions.none { it.audioEnabled }) pauseAudioCapture()
         _activeSessionsFlow.value = activeSessions.toList()
         _perfFlow.value = getPerfSnapshot()
         if (activeSessions.isNotEmpty()) displayModeChanges.trySend(Unit)
@@ -1234,7 +1238,6 @@ class SunshineRuntimeManager private constructor() {
         return true
     }
 
-    private var isAudioCaptureInitialized = false
     private val audioCaptureLock = Any()
     @Volatile private var audioCapturing = false
     @Volatile private var audioCaptureEpoch = 0L
@@ -1242,13 +1245,19 @@ class SunshineRuntimeManager private constructor() {
     @Volatile private var audioBufferMs = 40
     @Volatile private var audioBuffer = PcmAudioBuffer(40 * 96)
     private var audioCaptureThread: Thread? = null
+    private var audioRetryCount = 0
+    @Volatile private var audioCapturedFrames = 0L
+    @Volatile private var audioDeliveredFrames = 0L
+    @Volatile private var audioPeak = 0f
+    @Volatile private var audioCaptureError: String? = null
 
     fun diagnostics(): DiagnosticsResponse {
         val currentAudioBuffer = audioBuffer
         val (queued, dropped) = currentAudioBuffer.snapshot()
         return DiagnosticsResponse(
             frames = frameDispatcher.diagnostics(),
-            audio = AudioDiagnostics(audioCapturing, currentAudioBuffer.capacityFloats / 96, queued / 96.0, dropped / 96.0),
+            audio = AudioDiagnostics(audioCapturing, currentAudioBuffer.capacityFloats / 96, queued / 96.0, dropped / 96.0,
+                audioCapturedFrames, audioDeliveredFrames, audioPeak, audioCaptureError),
             perf = getPerfSnapshot(),
             capabilities = mapOf(
                 "frame_pacing" to "per-client; monotonic; missed deadlines skipped",
@@ -1272,31 +1281,56 @@ class SunshineRuntimeManager private constructor() {
     }
 
     private fun resumeAudioCapture(record: AudioRecord) = synchronized(audioCaptureLock) {
-        if (audioCapturing) return@synchronized
-        if (audioCaptureThread?.isAlive == true) {
-            SunshineLogManager.log("AUDIO_WARN", "Previous audio reader is still stopping")
-            return@synchronized
-        }
+        check(audioCaptureThread?.isAlive != true) { "Previous audio reader is still stopping" }
         audioBuffer.clear()
+        check(record.state == AudioRecord.STATE_INITIALIZED) { "Playback AudioRecord was not initialized" }
         record.startRecording()
+        check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Playback AudioRecord did not start" }
         val epoch = ++audioCaptureEpoch
         audioCapturing = true
         audioCaptureThread = Thread({
-            val chunk = FloatArray(960) // 10ms, 48kHz stereo; independent of client packet size.
+            val pcm = ShortArray(960) // 10ms, 48kHz stereo, independent of client packet size.
+            val chunk = FloatArray(pcm.size)
+            var failure: String? = null
+            var emptyReads = 0
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
                 while (audioCapturing && audioCaptureEpoch == epoch) {
-                    val read = record.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING)
-                    if (read > 0 && audioCaptureEpoch == epoch) audioBuffer.write(chunk, read)
-                    else if (read < 0) break
-                    else Thread.sleep(2)
+                    val read = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
+                    if (audioCaptureEpoch != epoch) break
+                    if (read > 0) {
+                        emptyReads = 0
+                        val count = read / 2 * 2
+                        audioPeak = PlaybackAudioPcm.convert(pcm, chunk, count)
+                        audioCapturedFrames += count / 2
+                        audioBuffer.write(chunk, count)
+                    } else if (read < 0) {
+                        failure = "AudioRecord.read returned $read"
+                        break
+                    } else {
+                        if (++emptyReads >= 50) {
+                            failure = "AudioRecord returned no frames"
+                            break
+                        }
+                        Thread.sleep(10)
+                    }
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (e: Exception) {
-                SunshineLogManager.log("AUDIO_WARN", "Audio reader stopped: ${e.message}")
+                failure = "Audio reader stopped: ${e.message}"
             } finally {
-                if (audioCaptureEpoch == epoch) audioCapturing = false
+                if (audioCaptureEpoch == epoch) {
+                    audioCapturing = false
+                    val error = failure ?: "Audio reader stopped unexpectedly"
+                    captureHandler.post {
+                        synchronized(this@SunshineRuntimeManager) {
+                            if (audioCaptureEpoch == epoch && activeSessions.isNotEmpty()) {
+                                captureFailed(error)
+                            }
+                        }
+                    }
+                }
             }
         }, "Sunshine-Audio-Capture").apply { isDaemon = true; start() }
     }
@@ -1304,77 +1338,94 @@ class SunshineRuntimeManager private constructor() {
     private fun pauseAudioCapture() = synchronized(audioCaptureLock) {
         audioCapturing = false
         ++audioCaptureEpoch
-        try { audioRecord?.stop() } catch (_: IllegalStateException) {}
+        val record = audioRecord
+        audioRecord = null
+        try { record?.stop() } catch (_: RuntimeException) {}
         audioCaptureThread?.interrupt()
         try { audioCaptureThread?.join(100) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        try { record?.release() } catch (_: RuntimeException) {}
         audioBuffer.clear()
+        audioPeak = 0f
     }
 
-    // Audio capture via AudioPlaybackCapture
+    // Called under the runtime monitor. Retry the record/policy, not the whole stream.
+    private fun captureFailed(error: String) {
+        pauseAudioCapture()
+        audioCaptureError = error
+        SunshineLogManager.log("AUDIO_ERR", error)
+        if (activeSessions.isEmpty() || mediaProjection == null || audioRetryCount >= 2) return
+        audioRetryCount++
+        val epoch = audioCaptureEpoch
+        captureHandler.postDelayed({
+            synchronized(this) {
+                if (audioCaptureEpoch == epoch && !audioCapturing) {
+                    activeSessions.maxOfOrNull { it.audioPacketDurationMs }?.let { startAudioCapture(it) }
+                }
+            }
+        }, 500L)
+    }
+
+    // The Android playback loopback duplicates eligible app output independently of
+    // physical output routing/volume on AOSP. Never modify the device's media volume.
     @Synchronized
-    private fun startAudioCapture(packetDuration: Int = 10) {
+    private fun startAudioCapture(packetDuration: Int) {
+        if (activeSessions.isEmpty()) return
         val ctx = context ?: return
         if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO)
             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            audioCaptureError = "RECORD_AUDIO permission not granted"
             SunshineLogManager.log("AUDIO_WARN", "Audio permission not granted; streaming video only")
             return
         }
-        val duration = packetDuration.takeIf { it in 1..100 } ?: 10
-        val samplesPerPacket = (duration * 48000) / 1000
+        val samplesPerPacket = (packetDuration * 48000) / 1000
         audioPacketFloats = maxOf(audioPacketFloats, samplesPerPacket * 2)
         if (audioBuffer.capacityFloats < samplesPerPacket * 2) {
             audioBuffer = PcmAudioBuffer(samplesPerPacket * 2)
         }
-        if (isAudioCaptureInitialized && audioRecord != null) {
-            try {
-                resumeAudioCapture(audioRecord!!)
-                engineClient?.startAudio(samplesPerPacket)
-            } catch (e: RuntimeException) {
-                SunshineLogManager.log("AUDIO_WARN", "Cannot resume audio capture: ${e.message}")
-            }
+        if (audioCapturing) {
+            engineClient?.startAudio(samplesPerPacket)
             return
         }
         val mp = mediaProjection ?: run {
+            audioCaptureError = "MediaProjection unavailable"
             SunshineLogManager.log("AUDIO_WARN", "MediaProjection is null, cannot capture audio")
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
+                // A stopped/dead record can retain an obsolete audio policy. Build a fresh mix.
+                pauseAudioCapture()
+                check(audioCaptureThread?.isAlive != true) { "Previous audio reader is still stopping" }
                 val config = AudioPlaybackCaptureConfiguration.Builder(mp)
-                    .excludeUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                     .build()
 
+                // PCM16 is the platform's universally supported recording format.
+                // Convert to normalized stereo float only for the existing JNI/Opus path.
                 val sampleRate = 48000
                 val minBuffer = AudioRecord.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_STEREO,
-                    AudioFormat.ENCODING_PCM_FLOAT
+                    sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
                 )
-
-                val bufferSize = if (minBuffer > 0) minBuffer * 2 else 48000 * 4
+                check(minBuffer > 0) { "Unsupported stereo playback capture format: $minBuffer" }
                 val record = AudioRecord.Builder()
                     .setAudioPlaybackCaptureConfig(config)
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(bufferSize)
+                    .setAudioFormat(AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                        .build())
+                    .setBufferSizeInBytes(maxOf(minBuffer * 2, 960 * 2 * 2))
                     .build()
 
                 audioRecord = record
+                audioCaptureError = null
                 resumeAudioCapture(record)
-                isAudioCaptureInitialized = true
                 engineClient?.startAudio(samplesPerPacket)
-                SunshineLogManager.log("AUDIO", "Audio playback capture started: 48000Hz stereo float ($samplesPerPacket samples/pkt)")
-            } catch (e: Throwable) {
-                pauseAudioCapture()
-                try { audioRecord?.release() } catch (_: RuntimeException) {}
-                audioRecord = null
-                isAudioCaptureInitialized = false
-                SunshineLogManager.log("AUDIO_ERR", "Failed to start AudioPlaybackCapture: ${e.message}")
+                SunshineLogManager.log("AUDIO", "Audio playback capture started: 48000Hz stereo PCM16 ($samplesPerPacket samples/pkt)")
+            } catch (e: Exception) {
+                captureFailed("Failed to start AudioPlaybackCapture: ${e.message}")
             }
         }
     }
@@ -1391,7 +1442,10 @@ class SunshineRuntimeManager private constructor() {
         val timeoutMs = if (mode == AudioRecord.READ_BLOCKING) (requested / 96 + 10).coerceIn(20, 110).toLong() else 0L
         val samples = try { audioBuffer.readPacket(requested, timeoutMs) }
         catch (_: InterruptedException) { Thread.currentThread().interrupt(); return floatArrayOf() }
-        return if (audioCapturing && epoch == audioCaptureEpoch) samples else floatArrayOf()
+        return if (audioCapturing && epoch == audioCaptureEpoch) {
+            audioDeliveredFrames += samples.size / 2
+            samples
+        } else floatArrayOf()
     }
 
     @Synchronized
@@ -1404,11 +1458,6 @@ class SunshineRuntimeManager private constructor() {
         frameDispatcher.stop()
         virtualDisplay?.release()
         virtualDisplay = null
-        val record = audioRecord
-        audioRecord = null
-        try { record?.stop() } catch (_: Exception) {}
-        try { record?.release() } catch (_: Exception) {}
-        isAudioCaptureInitialized = false
         val projection = mediaProjection
         mediaProjection = null
         engineClient?.setCaptureAuthorized(false)

@@ -14,12 +14,12 @@ object SunshineEngineBridge {
     @Volatile var host: ISunshineEngineHost? = null
 
     @JvmStatic fun streamStarted(width: Int, height: Int, fps: Int, packetDuration: Int,
-                                 surface: Surface, audio: Boolean, appId: Int, clientId: String, clientAddress: String) {
+                                 surface: Surface, appId: Int, clientId: String, clientAddress: String) {
         synchronized(lock) {
             val threadId = Process.myTid().toLong()
             sessions.started(threadId)
             clientDimensions[threadId] = width to height
-            val capture = host?.streamStarted(threadId, width, height, fps, packetDuration, surface, audio, appId, clientId, clientAddress)
+            val capture = host?.streamStarted(threadId, width, height, fps, packetDuration, surface, appId, clientId, clientAddress)
             InputBroker.setCaptureDimensions(capture?.getOrNull(0) ?: width, capture?.getOrNull(1) ?: height)
             InputBroker.setActiveClientDimensions(width, height)
         }
