@@ -33,4 +33,9 @@ class UsbInputPolicyTest {
         assertEquals(KeyEvent.KEYCODE_VOLUME_MUTE, resolve(KeyEvent.KEYCODE_VOLUME_MUTE, 0, 0, limit))
         assertNull(resolve(0, 0, 0, limit))
     }
+
+    @Test fun matchesSignedLinuxUsbVendorIdsToUnsignedAndroidDescriptors() {
+        assertTrue(UsbInputPolicy.mayForwardDevice(true, false, 0xa8a5.toShort().toInt(), 0x2255, setOf(0xa8a5 to 0x2255)))
+        assertFalse(UsbInputPolicy.mayForwardDevice(true, false, 0xa8a5.toShort().toInt(), 0x2255, setOf(0xa8a5 to 0x2256)))
+    }
 }

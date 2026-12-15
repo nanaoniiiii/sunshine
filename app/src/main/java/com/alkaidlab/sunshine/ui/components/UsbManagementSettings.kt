@@ -25,7 +25,7 @@ internal fun UsbManagementSettings() {
     var enabled by remember { mutableStateOf(preferences.getBoolean("enabled", false)) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    val manager = remember(context) { context.getSystemService(UsbManager::class.java) }
+    val manager = remember(context) { UsbDapProbe.manager(context) }
     val scope = rememberCoroutineScope()
     val action = context.packageName + ".USB_DAP_PERMISSION"
 
@@ -72,6 +72,8 @@ internal fun UsbManagementSettings() {
                 val usb = manager
                 val device = usb?.let(UsbDapProbe::find)
                 if (usb == null || device == null) {
+                    android.util.Log.i("SunshineUsb", "USB manager available: " + (usb != null) +
+                        "; USB host feature: " + context.packageManager.hasSystemFeature("android.hardware.usb.host"))
                     status = "\u8bf7\u63a5\u5165\u552f\u4e00\u53d7\u652f\u6301\u7684 DAPLink"
                 } else if (usb.hasPermission(device)) {
                     readProbe()

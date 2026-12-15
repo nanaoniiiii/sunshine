@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import android.content.Context
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -10,10 +11,24 @@ internal object UsbDapProbe {
     private const val PRODUCT_ID = 0x4874
     private const val INFO_COMMAND = 0
     private const val INFO_FIRMWARE = 4
+    @Volatile private var lastVisibleIds: String? = null
 
-    fun find(manager: UsbManager): UsbDevice? = manager.deviceList.values.singleOrNull {
-        it.vendorId == VENDOR_ID && it.productId == PRODUCT_ID
+    fun manager(context: Context): UsbManager? =
+        context.getSystemService(UsbManager::class.java) ?: context.getSystemService(Context.USB_SERVICE) as? UsbManager
+
+    fun find(manager: UsbManager): UsbDevice? {
+        val devices = manager.deviceList.values.toList()
+        val ids = devices.map { "%04x:%04x".format(it.vendorId and 0xffff, it.productId and 0xffff) }
+            .sorted().joinToString(",")
+        if (ids != lastVisibleIds) {
+            lastVisibleIds = ids
+            android.util.Log.i("SunshineUsb", "Visible USB devices: " + ids)
+        }
+        return devices.singleOrNull { matchesId(it.vendorId, it.productId) }
     }
+
+    internal fun matchesId(vid: Int, pid: Int): Boolean =
+        (vid and 0xffff) == VENDOR_ID && (pid and 0xffff) == PRODUCT_ID
 
     fun parseInfo(packet: ByteArray, received: Int): String? {
         if (received !in 2..packet.size || packet[0].toInt() != INFO_COMMAND) return null

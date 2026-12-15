@@ -18,4 +18,11 @@ class UsbDapProbeTest {
         assertFalse(UsbDapProbe.validCommand(byteArrayOf(0x80.toByte())))
         assertFalse(UsbDapProbe.validCommand(ByteArray(1025)))
     }
+
+    @Test fun normalizesUsbDescriptorIdsWithoutMatchingOtherDebugProbes() {
+        assertTrue(UsbDapProbe.matchesId(0xfaed, 0x4874))
+        assertTrue(UsbDapProbe.matchesId(0xfaed.toShort().toInt(), 0x4874))
+        assertFalse(UsbDapProbe.matchesId(0x303a, 0x1001))
+        assertFalse(UsbDapProbe.matchesId(0xfaed, 0x4875))
+    }
 }
