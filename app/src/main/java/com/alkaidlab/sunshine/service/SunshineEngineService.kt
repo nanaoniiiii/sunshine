@@ -33,7 +33,7 @@ class SunshineEngineService : Service() {
         // Share the existing server notification instead of adding a second one.
         val notification = androidx.core.app.NotificationCompat.Builder(this, "sunshine_service_channel")
             .setContentTitle("Sunshine 串流服务")
-            .setContentText("串流引擎运行中")
+            .setContentText(if (authorized) "串流引擎运行中" else "等待录屏授权；点此打开 Sunshine")
             .setSmallIcon(com.alkaidlab.sunshine.R.mipmap.ic_launcher)
             .setContentIntent(android.app.PendingIntent.getActivity(this, 0,
                 Intent(this, com.alkaidlab.sunshine.ui.MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE))

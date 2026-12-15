@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,7 +16,7 @@ import com.alkaidlab.sunshine.service.SunshineLogManager
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
 import com.alkaidlab.sunshine.service.SunshineService
 
-/** Does not show the app UI or request new user consent during boot. */
+/** Requests a fresh system projection token using the explicitly configured grant. */
 class BootCaptureActivity : Activity() {
     private val timeoutHandler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { closeTask() }
@@ -31,8 +33,12 @@ class BootCaptureActivity : Activity() {
         }
         if (savedInstanceState != null) return
         try {
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val intent = if (Build.VERSION.SDK_INT >= 34)
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else manager.createScreenCaptureIntent()
             @Suppress("DEPRECATION")
-            startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
+            startActivityForResult(intent, 1)
         } catch (error: RuntimeException) {
             SunshineLogManager.log("BOOT_CAPTURE", "Capture grant unavailable: ${error.javaClass.simpleName}")
             closeTask()

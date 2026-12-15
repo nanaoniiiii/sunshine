@@ -58,7 +58,7 @@
         </activity>
 
         <!-- A separate, transparent task obtains a fresh grant without opening HOME.
-             It runs only on Android 10-13 after an explicit persistent AppOps grant. -->
+             It requests a fresh system projection after an explicitly configured persistent AppOps grant. -->
         <activity android:name=".ui.BootCaptureActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="com.alkaidlab.sunshine.capturebootstrap"
             android:theme="@style/Theme.SunshineCaptureBootstrap" />
