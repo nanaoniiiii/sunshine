@@ -7,7 +7,6 @@ import android.view.KeyEvent
 import androidx.compose.ui.platform.LocalView
 import com.alkaidlab.sunshine.engine.InputBroker
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
@@ -29,8 +28,6 @@ internal fun UsbPeerControls() {
     val pending by UsbPeerManager.pending.collectAsState()
     var status by remember { mutableStateOf("") }
     var outboundText by remember(peer) { mutableStateOf("") }
-    var allowDap by remember { mutableStateOf(false) }
-    val dapAllowed by UsbPeerManager.dapAllowed.collectAsState()
     val session = peer
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
@@ -45,44 +42,21 @@ internal fun UsbPeerControls() {
         }
     }
     if (session == null) {
-        Button(onClick = {
-            status = ""
-            if (!UsbPeerManager.open(context)) status = "无法开启本机对端会话"
-        }) { Text("开启本机／USB ADB 会话") }
+        Text("本机 USB 会话尚未就绪")
     } else {
         SelectionContainer { Text("本机端口：" + session.port + " ／配对令牌：" + session.token) }
-        Text("长期授权：离开页面或切到后台仍可用，关闭会话／USB 管理时停止")
-        Text("DAPLink 拔出或撤销系统 USB 权限时停止转发；文本和剪贴板仍需明确确认")
+        Text("自动长期授权：离开页面或后台保持；关闭 USB 管理停止并清除令牌。")
+        Text("文本与剪贴板内容仍需明确共享或接受，不会后台读取。")
         OutlinedTextField(value = outboundText, onValueChange = { outboundText = it.take(UsbPeerSession.LIMIT) })
         Button(onClick = {
             status = if (session.offerText(outboundText)) "文本已准备好，对端可读取一次" else "文本为空或过长"
             if (status == "文本已准备好，对端可读取一次") outboundText = ""
         }) { Text("共享一次输入的文本") }
-        Button(onClick = { UsbPeerManager.close(); status = "" }) { Text("关闭会话") }
         Button(onClick = {
             val manager = context.getSystemService(ClipboardManager::class.java)
             val text = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
             status = if (text != null && session.offerClipboard(text)) "剪贴板已准备好，对端可读取一次" else "无纯文本，或超过 64 KiB"
         }) { Text("共享一次当前剪贴板") }
-        Button(onClick = {
-            if (dapAllowed) {
-                UsbPeerManager.revokeDap()
-            } else allowDap = true
-        }) { Text(if (dapAllowed) "停止转发 DAPLink" else "授权当前对端使用 DAPLink") }
-        if (allowDap) AlertDialog(
-            onDismissRequest = { allowDap = false },
-            title = { Text("授权已连接的 DAPLink？") },
-            text = { Text("对端可发送可能修改目标设备的调试命令。请仅授权可信对端，不会自动烧录。") },
-            dismissButton = { Button(onClick = { allowDap = false }) { Text("取消") } },
-            confirmButton = {
-                Button(onClick = {
-                    allowDap = false
-                    if (!UsbPeerManager.authorizeDap()) {
-                        status = "请连接 DAPLink，并先通过读取固件版本授权"
-                    } else status = "DAPLink 已长期授权，拔出设备或主动停止时撤销"
-                }) { Text("长期授权当前对端") }
-            }
-        )
         pending?.let { transfer ->
             Text(if (transfer.kind == UsbPeerSession.Kind.TEXT) "收到文本" else "收到剪贴板")
             SelectionContainer { Text(transfer.text.take(2000)) }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Horco CMSIS-DAP v2, Espressif USB Serial/JTAG. No class wildcards. -->
+    <usb-device vendor-id="64237" product-id="18548" />
+    <usb-device vendor-id="12346" product-id="4097" />
+</resources>

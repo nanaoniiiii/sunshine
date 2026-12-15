@@ -369,6 +369,7 @@ class SunshineService : Service() {
             SunshineLogManager.log("CONTROLLER_WARN", "Controller startup failed: ${error.message}")
         }
         try { com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.start(this) }
+        com.alkaidlab.sunshine.usb.UsbPeerManager.syncIfEnabled(this)
         catch (error: RuntimeException) { SunshineLogManager.log("USB_WARN", "USB pointer startup failed: ${error.message}") }
     }
 
