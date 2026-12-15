@@ -105,7 +105,7 @@ data class RuntimeSession(
     @SerializedName("start_time") val startTime: Long,
     @Transient val surface: Surface? = null,
     @Transient val videoThreadId: Long = 0L,
-    @Transient val audioEnabled: Boolean = false,
+    @Transient val audioPacketDurationMs: Int = 10,
     @SerializedName("session_id") val sessionId: Long? = null,
     @SerializedName("app_id") val appId: Int = 1,
     @SerializedName("client_uuid") val clientUuid: String? = null,
@@ -168,7 +168,11 @@ data class AudioDiagnostics(
     val capturing: Boolean,
     @SerializedName("buffer_limit_ms") val bufferLimitMs: Int,
     @SerializedName("queued_ms") val queuedMs: Double,
-    @SerializedName("overflow_dropped_ms") val overflowDroppedMs: Double
+    @SerializedName("overflow_dropped_ms") val overflowDroppedMs: Double,
+    @SerializedName("captured_frames") val capturedFrames: Long = 0,
+    @SerializedName("delivered_frames") val deliveredFrames: Long = 0,
+    @SerializedName("capture_peak") val capturePeak: Float = 0f,
+    @SerializedName("capture_error") val captureError: String? = null
 )
 
 data class DiagnosticsResponse(
