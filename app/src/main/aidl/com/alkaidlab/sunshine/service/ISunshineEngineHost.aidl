@@ -20,4 +20,5 @@ interface ISunshineEngineHost {
     oneway void videoFrameProgress(long threadId, long presentationTimeUs, boolean released);
     oneway void controllerState(int id, int buttons, float lx, float ly, float rx, float ry, float lt, float rt);
     oneway void controllerRemoved(int id);
+    oneway void textEvent(String text);
 }

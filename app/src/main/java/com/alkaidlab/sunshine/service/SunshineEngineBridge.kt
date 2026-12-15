@@ -75,6 +75,12 @@ object SunshineEngineBridge {
         return true
     }
 
+    fun injectText(text: String): Boolean {
+        val callback = host ?: return false
+        try { callback.textEvent(text) } catch (_: RemoteException) {}
+        return true
+    }
+
     fun injectKeyboard(keyCode: Int, down: Boolean, modifiers: Int): Boolean {
         val callback = host ?: return false
         try { callback.keyboardEvent(keyCode, down, modifiers) } catch (_: RemoteException) {}

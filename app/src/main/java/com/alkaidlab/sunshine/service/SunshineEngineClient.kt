@@ -115,6 +115,9 @@ class SunshineEngineClient(private val context: Context) {
             override fun controllerState(id: Int, buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float) {
                 if (current()) com.alkaidlab.sunshine.controller.ControllerAdapter.remoteState(id, buttons, lx, ly, rx, ry, lt, rt)
             }
+            override fun textEvent(text: String) {
+                if (current()) runtime.handleRemoteText(text) { current() }
+            }
             override fun controllerRemoved(id: Int) {
                 if (current()) com.alkaidlab.sunshine.controller.ControllerAdapter.remoteRemoved(id)
             }
