@@ -1,0 +1,27 @@
+# USB management (opt-in)
+
+Open **Settings > Experimental > Developer Options > USB Management**. Nothing is enumerated, authorized, or forwarded at installation. Turning the switch off removes the control surface and closes the peer session. Leaving the page or backgrounding Sunshine also ends the peer session; no pairing token or transfer is saved.
+
+## Sunshine Android input
+
+Open a Sunshine secondary desktop, then use the USB Management touchpad on a *different display*. Tap the control area to focus it. This ports the DroidDeck GPL-3.0 touchpad gesture implementation and Evdev key map. The focused view routes supported gestures, matching physical USB mouse/touchpad input and mapped hardware keyboard events to the active secondary display. USB identity must match a currently attached vendor/product pair; virtual and Bluetooth-only devices are not forwarded. This is not global input interception and deliberately does not reinject events into the same or primary display. Ordinary Moonlight input is unchanged.
+
+## DroidDeck reference peer
+
+On the USB Management page, explicitly open a peer session. It listens only on Android loopback with a new random session token. For a DroidDeck guest on the **same Android device**, use the shown device port from the guest if its environment shares Android loopback. For a computer already authorized for **USB ADB**, forward a chosen local port to that device port and run the reference client on that computer:
+
+```sh
+adb -s SERIAL forward tcp:LOCAL_PORT tcp:DEVICE_PORT
+python tools/usb_peer.py LOCAL_PORT text < text.txt
+python tools/usb_peer.py LOCAL_PORT clipboard-send < copy.txt
+python tools/usb_peer.py LOCAL_PORT clipboard-read > copied.txt
+adb -s SERIAL forward --remove tcp:LOCAL_PORT
+```
+
+Enter the displayed token when prompted. Input and clipboard text are UTF-8, up to 64 KiB. Received text is staged and displayed; choose **Apply to Android clipboard**, then paste into the desired app. Android clipboard reads happen only when the foreground user selects **Offer current clipboard once**; the next successful authenticated read takes the offer. The reference peer uses stdin/stdout, not either OS clipboard automatically. An existing DroidDeck APK neither advertises nor negotiates this protocol by itself; integrating its Wayland clipboard and text listeners requires a companion change. This is not arbitrary Android USB-gadget or Android-to-Android cable support.
+
+## DAPLink
+
+Connect the lab's Horco CMSIS-DAP v2 device (faed:4874) via OTG. The **Read firmware version** button requests Android USB permission if needed. To use the same hardware via the reference peer, open a peer session and separately confirm **Authorize DAPLink for this peer**. This allows explicit bounded standard CMSIS-DAP transactions only against that selected physical device/interface. It does not automatically flash, erase, or execute a command. Do not authorize an untrusted peer. Raw command and reply packets can be exchanged by `python tools/usb_peer.py LOCAL_PORT dap < command.bin > reply.bin`. Input is capped at the USB packet size and vendor/nested-command opcodes are not forwarded. Revoking permission in the UI or closing the peer session prevents new transfers; an in-flight USB transaction is bounded by its timeout and releases the interface.
+
+This replaces the DroidDeck-specific encrypted private-file mailbox with a locally paired reference transport; its private guest mailbox clients are not wire-compatible without an adapter.
