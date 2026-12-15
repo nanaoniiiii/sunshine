@@ -94,6 +94,7 @@ internal fun UsbManagementSettings() {
             if (status.isNotBlank()) Text(status)
             UsbHostControls()
             UsbPeerControls()
+            GenericUsbControls()
         }
     }
 }

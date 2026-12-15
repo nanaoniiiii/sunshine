@@ -37,6 +37,9 @@ internal class UsbPeerSession(
     private class DapGrant(val exchange: (ByteArray) -> ByteArray?)
     private val dapLock = Any()
     private var dap: DapGrant? = null
+    private class UsbGrant(val peer: UsbForwardPeer)
+    private val usbLock = Any()
+    private var usb: UsbGrant? = null
     private val worker = Thread(::serve, "Sunshine-USB-Peer").apply { isDaemon = true; start() }
 
     fun isOpen() = active.get() && (deadline == null || nanoTime() - deadline < 0)
@@ -53,6 +56,10 @@ internal class UsbPeerSession(
 
     fun allowDap(exchange: ((ByteArray) -> ByteArray?)?) {
         synchronized(dapLock) { dap = if (isOpen()) exchange?.let(::DapGrant) else null }
+    }
+
+    fun allowUsb(forwarder: UsbForwardPeer?) {
+        synchronized(usbLock) { usb = if (isOpen()) forwarder?.let(::UsbGrant) else null }
     }
 
     private fun serve() {
@@ -97,6 +104,32 @@ internal class UsbPeerSession(
                             output.writeInt(valid?.size ?: -1)
                             if (valid != null) output.write(valid)
                         }
+                    } else if (command in 6..8) {
+                        val grant = synchronized(usbLock) { if (isOpen()) usb else null }
+                        val response = if (grant == null) null else runCatching {
+                            when {
+                                command == 6 && length == 0 -> UsbForwardReply(grant.peer.listResponse())
+                                command == 7 && length in 1..UsbForwardProtocol.MAX_REQUEST -> {
+                                    val packet = ByteArray(length).also(input::readFully)
+                                    UsbForwardProtocol.parse(packet)?.let(grant.peer::transfer)
+                                }
+                                command == 8 && length in 7..UsbForwardProtocol.MAX_IDENTITY -> {
+                                    val packet = ByteArray(length).also(input::readFully)
+                                    UsbForwardProtocol.parseIdentity(packet)?.let(grant.peer::descriptor)
+                                        ?.takeIf { it.bytes.size == 18 && UsbForwardProtocol.deviceDescriptor(it.bytes) != null }
+                                }
+                                else -> null
+                            }
+                        }.getOrNull()
+                        synchronized(usbLock) {
+                            val valid = response?.takeIf { grant === usb && isOpen() && it.bytes.size in 1..LIMIT }
+                            val published = valid != null && valid.publish {
+                                if (!isOpen()) throw java.io.EOFException()
+                                output.writeInt(valid.bytes.size)
+                                output.write(valid.bytes)
+                            }
+                            if (!published) output.writeInt(-1)
+                        }
                     } else if (command in 1..2 && length > 0) {
                         val bytes = ByteArray(length).also(input::readFully)
                         val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
@@ -122,6 +155,10 @@ internal class UsbPeerSession(
         runCatching { server.close() }
         runCatching { client.getAndSet(null)?.close() }
         synchronized(dapLock) { dap = null }
+        synchronized(usbLock) {
+            (usb?.peer as? Closeable)?.close()
+            usb = null
+        }
         incoming.set(null)
         offered.set(null)
         offeredText.set(null)

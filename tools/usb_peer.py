@@ -1,9 +1,12 @@
-"""DroidDeck reference peer: explicit local/ADB tunnel; uses stdin/stdout, never OS clipboard."""
+"""Sunshine local USB peer: explicit authorization; uses stdin/stdout, never OS clipboard."""
 import argparse
 import getpass
+import json
+import re
 import socket
 import struct
 import sys
+
 
 def exchange(port, token, mode, payload=b""):
     if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
@@ -18,7 +21,7 @@ def exchange(port, token, mode, payload=b""):
                 raise ConnectionError("pairing refused or session closed")
             size = struct.unpack(">i", header)[0]
             if size < 0:
-                raise RuntimeError("no transfer available or pending transfer not yet accepted")
+                raise RuntimeError("transfer denied, unavailable, or not yet accepted")
             if size > 65536:
                 raise RuntimeError("invalid response length")
             value = stream.read(size)
@@ -26,17 +29,96 @@ def exchange(port, token, mode, payload=b""):
                 raise ConnectionError("incomplete transfer")
             return value
 
+
+def identity(device_id, device_name):
+    if not isinstance(device_id, int) or not 0 <= device_id <= 0x7fffffff:
+        raise ValueError("device ID must match usb-list")
+    if not device_name or not re.fullmatch(r"/dev/bus/usb/[0-9]+/[0-9]+", device_name):
+        raise ValueError("device name must match usb-list")
+    name = device_name.encode("ascii")
+    if len(name) > 256:
+        raise ValueError("device name too long")
+    return struct.pack(">iH", device_id, len(name)) + name
+
+
+def transfer_payload(device_id, device_name, iface, endpoint, length, data=b""):
+    if not isinstance(iface, int) or not 0 <= iface <= 255:
+        raise ValueError("interface ID must match usb-list")
+    if not isinstance(endpoint, int) or not 0 <= endpoint <= 255 or endpoint & 0x70 or not endpoint & 15:
+        raise ValueError("invalid USB endpoint address")
+    if not isinstance(length, int) or not 1 <= length <= 4096:
+        raise ValueError("transfer length must be 1..4096")
+    if endpoint & 0x80:
+        if data:
+            raise ValueError("IN requests do not contain a data payload")
+    elif len(data) != length:
+        raise ValueError("OUT payload size does not match length")
+    return identity(device_id, device_name) + struct.pack(">BBH", iface, endpoint, length) + data
+
+
+def transfer_result(value, requested, is_in):
+    if len(value) < 2:
+        raise ValueError("missing transferred byte count")
+    count = struct.unpack_from(">H", value)[0]
+    if count > requested or len(value) != 2 + (count if is_in else 0):
+        raise ValueError("invalid USB transfer response")
+    return count, value[2:]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", type=int)
-    parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap", "text-read"])
+    parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap", "text-read",
+                                           "usb-list", "usb-in", "usb-out", "usb-descriptor"])
+    parser.add_argument("--device-id", type=int)
+    parser.add_argument("--device-name")
+    parser.add_argument("--interface", type=lambda v: int(v, 0))
+    parser.add_argument("--endpoint", type=lambda v: int(v, 0))
+    parser.add_argument("--length", type=int)
     args = parser.parse_args()
-    mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4, "text-read": 5}[args.command]
-    token = getpass.getpass("Sunshine pairing token: ")
-    data = b"" if mode in (3, 5) else sys.stdin.buffer.read(1025 if mode == 4 else 65537)
-    result = exchange(args.port, token, mode, data)
-    if mode in (3, 4, 5):
-        sys.stdout.buffer.write(result)
+    mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4, "text-read": 5,
+            "usb-list": 6, "usb-in": 7, "usb-out": 7, "usb-descriptor": 8}[args.command]
+    try:
+        token = getpass.getpass("Sunshine pairing token: ")
+        if mode == 7:
+            direction_in = args.command == "usb-in"
+            if args.endpoint is None or bool(args.endpoint & 0x80) != direction_in:
+                raise ValueError("endpoint direction must match the command")
+            data = b"" if direction_in else sys.stdin.buffer.read(4097)
+            length = args.length if direction_in else len(data)
+            if not direction_in and args.length is not None and args.length != len(data):
+                raise ValueError("OUT payload size does not match --length")
+            payload = transfer_payload(args.device_id, args.device_name, args.interface,
+                                       args.endpoint, length, data)
+            result = exchange(args.port, token, mode, payload)
+            count, data = transfer_result(result, length, direction_in)
+            if direction_in:
+                sys.stdout.buffer.write(data)
+            else:
+                print(count)
+        elif mode == 8:
+            result = exchange(args.port, token, mode, identity(args.device_id, args.device_name))
+            if len(result) != 18 or result[0] != 18 or result[1] != 1:
+                raise ValueError("invalid USB device descriptor")
+            print(json.dumps({
+                "vendorId": int.from_bytes(result[8:10], "little"),
+                "productId": int.from_bytes(result[10:12], "little"),
+                "deviceClass": result[4],
+                "deviceSubclass": result[5],
+                "deviceProtocol": result[6],
+                "maxPacketSize0": result[7],
+                "numConfigurations": result[17]
+            }, indent=2))
+        else:
+            payload = b"" if mode in (3, 5, 6) else sys.stdin.buffer.read(1025 if mode == 4 else 65537)
+            result = exchange(args.port, token, mode, payload)
+            if mode in (3, 4, 5):
+                sys.stdout.buffer.write(result)
+            elif mode == 6:
+                print(json.dumps(json.loads(result.decode("utf-8")), ensure_ascii=False, indent=2))
+    except (ValueError, RuntimeError, OSError) as exc:
+        parser.exit(1, f"Sunshine USB: {exc}\n")
+
 
 if __name__ == "__main__":
     main()
