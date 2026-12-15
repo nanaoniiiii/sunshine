@@ -568,7 +568,7 @@ class SunshineRuntimeManager private constructor() {
         val refreshRate = minOf(native?.requestedFps?.takeIf { it > 0 } ?: session.fps, streamingSettings.value.maxFps).coerceIn(15, 240)
         val systemDesktop = props["virtual_screen_desktop"] == "system"
         val samsungDex = systemDesktop && Build.MANUFACTURER.equals("samsung", true)
-        val highRefresh = props["experimental_desktop_high_refresh"] != "false"
+        val highRefresh = props["experimental_desktop_high_refresh"] == "true"
         _virtualScreenState.value = VirtualScreenState(busy = true, width = width, height = height, mode = mode)
         try {
             val client = displayClient()
