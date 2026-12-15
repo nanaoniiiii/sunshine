@@ -65,11 +65,69 @@ def transfer_result(value, requested, is_in):
     return count, value[2:]
 
 
+def serial_pty(port, token, payload):
+    """Expose an authenticated CDC byte stream as one POSIX PTY."""
+    import os
+    import pty
+    import select
+    import tty
+
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ValueError("invalid pairing token")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock, sock.makefile("rb") as stream:
+        sock.sendall(token.encode("ascii") + struct.pack(">BI", 9, len(payload)) + payload)
+
+        def count():
+            value = stream.read(4)
+            if len(value) != 4:
+                raise ConnectionError("serial session closed")
+            return struct.unpack(">i", value)[0]
+
+        if count() != 0:
+            raise RuntimeError("serial session refused (permission, unsupported CDC device, or busy)")
+        master, slave = pty.openpty()
+        try:
+            tty.setraw(slave)
+            print(os.ttyname(slave), flush=True)
+            while True:
+                ready, _, _ = select.select([master], [], [], 0.05)
+                if ready:
+                    data = os.read(master, 4096)
+                    sent = 0
+                    while sent < len(data):
+                        chunk = data[sent:]
+                        sock.sendall(struct.pack(">BH", 2, len(chunk)) + chunk)
+                        n = count()
+                        if not 0 < n <= len(chunk):
+                            raise RuntimeError("USB serial write failed")
+                        sent += n
+                sock.sendall(struct.pack(">BH", 1, 4096))
+                n = count()
+                if not 0 <= n <= 4096:
+                    raise RuntimeError("USB serial read failed")
+                if n:
+                    data = stream.read(n)
+                    if len(data) != n:
+                        raise ConnectionError("incomplete USB serial read")
+                    pending = memoryview(data)
+                    while pending:
+                        if not select.select([], [master], [], 1)[1]:
+                            raise RuntimeError("PTY reader stopped consuming bytes")
+                        pending = pending[os.write(master, pending):]
+        finally:
+            try:
+                sock.sendall(b"\x00")
+            except OSError:
+                pass
+            os.close(master)
+            os.close(slave)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", type=int)
     parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap", "text-read",
-                                           "usb-list", "usb-in", "usb-out", "usb-descriptor"])
+                                           "usb-list", "usb-in", "usb-out", "usb-descriptor", "usb-serial-pty"])
     parser.add_argument("--device-id", type=int)
     parser.add_argument("--device-name")
     parser.add_argument("--interface", type=lambda v: int(v, 0))
@@ -77,10 +135,12 @@ def main():
     parser.add_argument("--length", type=int)
     args = parser.parse_args()
     mode = {"text": 1, "clipboard-send": 2, "clipboard-read": 3, "dap": 4, "text-read": 5,
-            "usb-list": 6, "usb-in": 7, "usb-out": 7, "usb-descriptor": 8}[args.command]
+            "usb-list": 6, "usb-in": 7, "usb-out": 7, "usb-descriptor": 8, "usb-serial-pty": 9}[args.command]
     try:
         token = getpass.getpass("Sunshine pairing token: ")
-        if mode == 7:
+        if mode == 9:
+            serial_pty(args.port, token, identity(args.device_id, args.device_name))
+        elif mode == 7:
             direction_in = args.command == "usb-in"
             if args.endpoint is None or bool(args.endpoint & 0x80) != direction_in:
                 raise ValueError("endpoint direction must match the command")
