@@ -128,8 +128,8 @@ internal fun UsbPeerControls() {
                             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
                                 ClipData.newPlainText("DroidDeck", text)
                             )
-                            runtime.handleKeyboardEvent(KeyEvent.KEYCODE_PASTE, true, 0)
-                            runtime.handleKeyboardEvent(KeyEvent.KEYCODE_PASTE, false, 0)
+                            // Ctrl+V is understood by ordinary Android and the stock DroidDeck guest.
+                            runtime.pasteAndroidClipboard()
                             status = "已写入剪贴板并向第二屏发送粘贴键；目标应用若不支持，请手动粘贴"
                         }
                         pending = null
