@@ -1,5 +1,4 @@
-// Independent Linux evdev/uinput adapter. Only dedicated gamepads and remotes
-// are eligible; touchscreens, mice, full keyboards and phone power keys are not.
+// Independent Linux evdev/uinput adapter with separate controller and pointer filters.
 #include <jni.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
@@ -12,7 +11,9 @@
 #include <poll.h>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <limits.h>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -57,6 +58,41 @@ std::string eligible(int fd) {
     std::replace(clean.begin(),clean.end(),'\n',' ');
     return clean + (pad ? "|gamepad" : "|remote");
 }
+std::string pointer_description(int fd, const std::string& path, input_id& id) {
+    unsigned char keys[(KEY_MAX+8)/8] {}, abs[(ABS_MAX+8)/8] {}, rel[(REL_MAX+8)/8] {};
+    unsigned char props[(INPUT_PROP_MAX+8)/8] {};
+    char name[256] {};
+    if(ioctl(fd,EVIOCGID,&id)<0 || ioctl(fd,EVIOCGNAME(sizeof(name)-1),name)<0 ||
+        ioctl(fd,EVIOCGBIT(EV_KEY,sizeof(keys)),keys)<0 ||
+        ioctl(fd,EVIOCGPROP(sizeof(props)),props)<0 || bit(props,INPUT_PROP_DIRECT) ||
+        !bit(keys,BTN_MOUSE) || strncmp(name,"Sunshine",8)==0) return {};
+    // A composite pointer/keyboard event node cannot be grabbed without also
+    // suppressing ordinary keystrokes. Its pointer-only sibling may qualify.
+    if(bit(keys,KEY_A) || bit(keys,KEY_Z) || bit(keys,KEY_ENTER) || bit(keys,KEY_SPACE)) return {};
+    if(ioctl(fd,EVIOCGBIT(EV_ABS,sizeof(abs)),abs)<0 ||
+        ioctl(fd,EVIOCGBIT(EV_REL,sizeof(rel)),rel)<0) return {};
+    const char* kind=nullptr;
+    if(id.bustype==0 && id.vendor==0 && id.product==0 &&
+        strcmp(name,"sec_touchpad_pogo")==0 && bit(props,INPUT_PROP_POINTER) &&
+        bit(keys,BTN_TOOL_FINGER) && bit(keys,BTN_TOUCH) &&
+        bit(abs,ABS_MT_SLOT) && bit(abs,ABS_MT_TRACKING_ID) &&
+        bit(abs,ABS_MT_POSITION_X) && bit(abs,ABS_MT_POSITION_Y)) {
+        kind="pogo";
+    } else if(id.bustype==BUS_USB && bit(rel,REL_X) && bit(rel,REL_Y) &&
+        !bit(keys,BTN_TOUCH) && !bit(abs,ABS_MT_POSITION_X)) {
+        // The USB bus flag can also be set by uinput. Require physical sysfs backing.
+        const auto sysfs="/sys/class/input/"+path.substr(path.find_last_of('/')+1);
+        char resolved[PATH_MAX];
+        if(!realpath(sysfs.c_str(),resolved) ||
+            strncmp(resolved,"/sys/devices/",13)!=0 ||
+            strncmp(resolved,"/sys/devices/virtual/",21)==0) return {};
+        kind="relative";
+    }
+    if(!kind) return {};
+    std::string clean(name);
+    for(char& c:clean) if(c=='|' || c=='\n' || c=='\r') c=' ';
+    return clean+"|"+std::to_string(id.vendor)+"|"+std::to_string(id.product)+"|"+kind;
+}
 jintArray integers(JNIEnv* env, const std::vector<jint>& values) {
     auto array=env->NewIntArray(values.size());
     if(array && !values.empty()) env->SetIntArrayRegion(array,0,values.size(),values.data());
@@ -71,6 +107,48 @@ const int codes[] = {BTN_SOUTH,BTN_EAST,BTN_NORTH,BTN_WEST,BTN_TL,BTN_TR,BTN_SEL
 }
 
 #define JNI_METHOD(name) Java_com_alkaidlab_sunshine_controller_ControllerNative_##name
+extern "C" JNIEXPORT jobjectArray JNICALL JNI_METHOD(usbPointers)(JNIEnv* env,jobject) {
+    std::vector<std::string> values;
+    if(DIR* dir=opendir("/dev/input")) {
+        while(auto entry=readdir(dir)) {
+            std::string path=std::string("/dev/input/")+entry->d_name;
+            if(!path_ok(path)) continue;
+            int fd=::open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0) continue;
+            input_id id {};
+            auto description=pointer_description(fd,path,id);
+            ::close(fd);
+            if(!description.empty()) values.push_back(path+"|"+description);
+        }
+        closedir(dir);
+    }
+    auto type=env->FindClass("java/lang/String");
+    if(!type) return nullptr;
+    auto array=env->NewObjectArray(values.size(),type,nullptr);
+    if(array) for(size_t i=0;i<values.size();i++) {
+        auto value=env->NewStringUTF(values[i].c_str());
+        if(!value) break;
+        env->SetObjectArrayElement(array,i,value);
+        env->DeleteLocalRef(value);
+    }
+    env->DeleteLocalRef(type);
+    return array;
+}
+extern "C" JNIEXPORT jint JNICALL JNI_METHOD(openUsbPointer)(JNIEnv* env,jobject,jstring text,jint vid,jint pid) {
+    if(!text) return -EINVAL;
+    auto path=utf(env,text);
+    if(!path_ok(path)) return -EINVAL;
+    int fd=::open(path.c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0) return -errno;
+    input_id id {};
+    if(pointer_description(fd,path,id).empty() || id.vendor!=vid || id.product!=pid) {
+        ::close(fd);
+        return -EPERM;
+    }
+    int clock=CLOCK_MONOTONIC;
+    if(ioctl(fd,EVIOCSCLOCKID,&clock)<0) { int error=errno; ::close(fd); return -error; }
+    return fd;
+}
 extern "C" JNIEXPORT jobjectArray JNICALL JNI_METHOD(devices)(JNIEnv* env,jobject) {
     std::vector<std::string> values;
     DIR* dir=opendir("/dev/input");
@@ -174,4 +252,43 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(writeGamepad)(JNIEnv*,jobject,j
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(destroyGamepad)(JNIEnv*,jobject,jint fd) {
     if(fd>=0) { ioctl(fd,UI_DEV_DESTROY); ::close(fd); }
+}
+extern "C" JNIEXPORT jint JNICALL JNI_METHOD(createUsbVirtualMouse)(JNIEnv*,jobject) {
+    int fd=::open("/dev/uinput",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0) return -errno;
+    auto fail=[&](){ int error=errno; ::close(fd); return -error; };
+    if(ioctl(fd,UI_SET_EVBIT,EV_KEY)<0 || ioctl(fd,UI_SET_EVBIT,EV_REL)<0) return fail();
+    for(int code:{REL_X,REL_Y,REL_WHEEL,REL_HWHEEL})
+        if(ioctl(fd,UI_SET_RELBIT,code)<0) return fail();
+    for(int code:{BTN_LEFT,BTN_RIGHT,BTN_MIDDLE,BTN_SIDE,BTN_EXTRA,BTN_FORWARD,BTN_BACK})
+        if(ioctl(fd,UI_SET_KEYBIT,code)<0) return fail();
+    uinput_user_dev device {};
+    snprintf(device.name,sizeof(device.name),"Sunshine USB Pointer");
+    // No impersonation of a physical vendor or product.
+    device.id.bustype=BUS_USB;
+    device.id.version=1;
+    if(write(fd,&device,sizeof(device))!=sizeof(device) || ioctl(fd,UI_DEV_CREATE)<0) return fail();
+    return fd;
+}
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(writeUsbVirtualMouse)(JNIEnv*,jobject,jint fd,
+    jint dx,jint dy,jint wheel,jint hwheel,jint changedButton,jboolean down) {
+    if(fd<0 || (changedButton && (changedButton<BTN_LEFT || changedButton>BTN_BACK))) return false;
+    if(!(dx || dy || wheel || hwheel || changedButton)) return true;
+    // Queue one complete frame; never end a partial batch with a SYN_REPORT.
+    input_event events[6] {};
+    size_t n=0;
+    auto append=[&](int type,int code,int value) {
+        if(type==EV_REL && !value) return;
+        events[n].type=type; events[n].code=code; events[n++].value=value;
+    };
+    append(EV_REL,REL_X,std::clamp(dx,-32767,32767));
+    append(EV_REL,REL_Y,std::clamp(dy,-32767,32767));
+    append(EV_REL,REL_WHEEL,std::clamp(wheel,-120,120));
+    append(EV_REL,REL_HWHEEL,std::clamp(hwheel,-120,120));
+    if(changedButton) append(EV_KEY,changedButton,down?1:0);
+    append(EV_SYN,SYN_REPORT,0);
+    const size_t bytes=n*sizeof(input_event);
+    ssize_t written;
+    do { written=write(fd,events,bytes); } while(written<0 && errno==EINTR);
+    return written==static_cast<ssize_t>(bytes);
 }

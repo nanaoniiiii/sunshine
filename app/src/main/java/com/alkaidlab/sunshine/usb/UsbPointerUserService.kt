@@ -1,0 +1,169 @@
+package com.alkaidlab.sunshine.usb
+
+import android.content.Context
+import android.os.*
+import com.alkaidlab.sunshine.controller.ControllerNative
+import com.alkaidlab.sunshine.service.IUsbPointerService
+import java.io.File
+
+/** Shell-backed, process-owned global pointer remapper. It never opens keyboards or display touchscreens. */
+class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
+    constructor() : this(systemContext())
+    companion object {
+        private fun systemContext(): Context {
+            val type = Class.forName("android.app.ActivityThread")
+            val thread = type.getMethod("currentActivityThread").invoke(null) ?: type.getMethod("systemMain").invoke(null)
+            return type.getMethod("getSystemContext").invoke(thread) as Context
+        }
+    }
+    private val lock = Any()
+    private val thread = HandlerThread("Sunshine-USB-Pointer-IO").apply { start() }
+    private val handler = Handler(thread.looper)
+    private var loadError = false
+    private var running = false
+    private var owner: IBinder? = null
+    private val death = IBinder.DeathRecipient { destroy() }
+    private var wakeFd = -1
+    private var watchFd = -1
+    private var virtualFd = -1
+    private var rotation = 0
+    private var allowed = emptySet<Int>()
+    private var nextScan = 0L
+    private var virtualReadyAt = 0L
+    private var reportCount = 0L
+    private var detail = "waiting"
+    private data class Physical(val fd: Int, val vid: Int, val pid: Int, val kind: String,
+        val pogo: PogoPointer = PogoPointer(), val held: MutableSet<Int> = mutableSetOf(),
+        var x: Int = 0, var y: Int = 0, var wheel: Int = 0, var hwheel: Int = 0)
+    private val inputs = linkedMapOf<String, Physical>()
+
+    init {
+        try {
+            val app = context.packageManager.getApplicationInfo("com.alkaidlab.sunshine", 0)
+            System.load(File(app.nativeLibraryDir, "libsunshine_controller.so").absolutePath)
+        } catch (_: Throwable) { loadError = true }
+    }
+    override fun start(owner: IBinder, attachedUsbIds: IntArray, rotation: Int) = synchronized(lock) {
+        check(!loadError) { "USB native library unavailable" }
+        if (this.owner != owner) {
+            owner.linkToDeath(death, 0)
+            runCatching { this.owner?.unlinkToDeath(death, 0) }
+            this.owner = owner
+        }
+        allowed = attachedUsbIds.toSet(); this.rotation = rotation and 3
+        if (!running) {
+            if (wakeFd < 0) wakeFd = ControllerNative.createWake()
+            if (watchFd < 0) watchFd = ControllerNative.watchInputs()
+            check(wakeFd >= 0) { "USB pointer wake unavailable" }
+            running = true; nextScan = 0; handler.post(poll)
+        }
+    }
+    override fun configure(attachedUsbIds: IntArray, rotation: Int) = synchronized(lock) {
+        val ids = attachedUsbIds.toSet()
+        val turn = rotation and 3
+        if (ids != allowed || turn != this.rotation) {
+            allowed = ids; this.rotation = turn; nextScan = 0L
+            if (wakeFd >= 0) ControllerNative.wake(wakeFd)
+        }
+    }
+    override fun status(): String = synchronized(lock) { "$detail; devices=${inputs.size}; reports=$reportCount; rotation=$rotation" }
+    private fun emit(dx: Int = 0, dy: Int = 0, wheel: Int = 0, hwheel: Int = 0, button: Int = 0, down: Boolean = false): Boolean {
+        if (dx == 0 && dy == 0 && wheel == 0 && hwheel == 0 && button == 0) return true
+        return virtualFd >= 0 && ControllerNative.writeUsbVirtualMouse(virtualFd, dx.coerceIn(-32767,32767), dy.coerceIn(-32767,32767),
+            wheel.coerceIn(-127,127), hwheel.coerceIn(-127,127), button, down)
+    }
+    private fun release(path: String) {
+        val input = inputs.remove(path) ?: return
+        input.held.forEach { code -> if (inputs.values.none { code in it.held }) emit(button=code, down=false) }
+        try { ControllerNative.grab(input.fd, false) } finally { ControllerNative.close(input.fd) }
+    }
+    private fun scan(now: Long) {
+        val found = ControllerNative.usbPointers().mapNotNull { val part = it.split('|'); if (part.size == 5) part else null }
+            .filter { part ->
+                val vid=part[2].toIntOrNull() ?: return@filter false
+                val pid=part[3].toIntOrNull() ?: return@filter false
+                if (part[4] == "pogo") vid == 0 && pid == 0
+                else part[4] == "relative" && ((vid shl 16) or pid) in allowed
+            }
+        val paths = found.map { it[0] }.toSet()
+        inputs.keys.toList().filter { it !in paths }.forEach(::release)
+        if (found.isEmpty()) { detail = "no physical pointer"; return }
+        if (virtualFd < 0) {
+            virtualFd = ControllerNative.createUsbVirtualMouse()
+            if (virtualFd < 0) { detail = "virtual mouse unavailable: $virtualFd; physical input unchanged"; return }
+            virtualReadyAt = now + 650
+            detail = "virtual mouse initializing"; return
+        }
+        if (now < virtualReadyAt) return
+        found.filter { it[0] !in inputs }.forEach { part ->
+            val vid=part[2].toInt(); val pid=part[3].toInt()
+            val fd=ControllerNative.openUsbPointer(part[0],vid,pid)
+            if (fd >= 0) {
+                if (ControllerNative.grab(fd,true)) inputs[part[0]]=Physical(fd,vid,pid,part[4])
+                else ControllerNative.close(fd)
+            }
+        }
+        detail = if (inputs.isEmpty()) "physical pointer unavailable; system input unchanged" else "active"
+    }
+    private fun sendButton(d: Physical, code: Int, down: Boolean) {
+        if (code !in 272..278) return
+        if (d.kind == "pogo") d.pogo.button()
+        if (down) {
+            if (d.held.add(code) && inputs.values.none { it !== d && code in it.held }) check(emit(button=code,down=true))
+        } else if (d.held.remove(code) && inputs.values.none { code in it.held }) check(emit(button=code,down=false))
+    }
+    private val poll = object : Runnable {
+        override fun run() {
+            val fds = synchronized(lock) { if (!running) return; inputs.values.map { it.fd }.toIntArray() }
+            val flags = ControllerNative.awaitInput(fds,wakeFd,watchFd,100)
+            synchronized(lock) {
+                if (!running) return
+                try {
+                    val now=SystemClock.uptimeMillis()
+                    if (flags and 2 != 0 || now >= nextScan) { scan(now); nextScan=now+500 }
+                    for ((path,d) in inputs.toList()) {
+                        val data=ControllerNative.read(d.fd)
+                        if (data.size>=3 && data[0]<0) { release(path); continue }
+                        for (i in 0 until data.size-2 step 3) {
+                            val type=data[i];val code=data[i+1];val v=data[i+2]
+                            when(type) {
+                                1 -> if(v==0||v==1) sendButton(d,code,v==1)
+                                2 -> when(code) {0->d.x+=v;1->d.y+=v;6->d.hwheel+=v;8->d.wheel+=v}
+                                3 -> if(d.kind=="pogo") d.pogo.abs(code,v)
+                                0 -> if(code==3) { // SYN_DROPPED: cancel held state and await a new report.
+                                    d.held.toList().forEach { sendButton(d,it,false) }
+                                    d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
+                                } else if(code==0) {
+                                    if(d.kind=="pogo") {
+                                        val frame=d.pogo.frame(now,rotation)
+                                        check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
+                                        if(frame.tap!=0 && inputs.values.none { frame.tap in it.held }) {
+                                            check(emit(button=frame.tap,down=true)); check(emit(button=frame.tap,down=false))
+                                        }
+                                    } else check(emit(d.x,d.y,d.wheel,d.hwheel))
+                                    d.x=0;d.y=0;d.wheel=0;d.hwheel=0;reportCount++
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // If virtual injection dies, *release* original devices before exiting.
+                    stopLocked(); handler.post { destroy() }; return
+                }
+                if(running) handler.post(this)
+            }
+        }
+    }
+    private fun stopLocked() {
+        running=false; if(wakeFd>=0)ControllerNative.wake(wakeFd)
+        handler.removeCallbacks(poll)
+        inputs.keys.toList().forEach(::release)
+        if(virtualFd>=0) {ControllerNative.destroyGamepad(virtualFd);virtualFd=-1}
+        detail="stopped";nextScan=0L
+    }
+    override fun stop() = synchronized(lock) { stopLocked() }
+    override fun destroy() {
+        synchronized(lock) {stopLocked(); runCatching{owner?.unlinkToDeath(death,0)};owner=null}
+        handler.post {if(wakeFd>=0)ControllerNative.close(wakeFd);if(watchFd>=0)ControllerNative.close(watchFd);System.exit(0)}
+    }
+}

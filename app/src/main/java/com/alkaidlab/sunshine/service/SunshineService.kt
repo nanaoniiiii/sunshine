@@ -243,6 +243,7 @@ class SunshineService : Service() {
                 }
                 startForeground(NOTIFICATION_ID, buildNotification("正在初始化推流服务..."), foregroundType)
                 com.alkaidlab.sunshine.controller.ControllerAdapter.start(this)
+                com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.start(this)
                 if (resultData != null && SunshineRuntimeManager.getInstance().getMediaProjection() == null) {
                     try {
                         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -413,6 +414,8 @@ class SunshineService : Service() {
         discovery.close { cleanup -> discoveryExecutor.execute { cleanup() } }
         releaseStartupWake()
         com.alkaidlab.sunshine.controller.ControllerAdapter.stop()
+        com.alkaidlab.sunshine.usb.UsbGlobalPointerAdapter.stop()
+        com.alkaidlab.sunshine.usb.UsbPeerManager.close()
         engineClient.stop()
         SunshineRuntimeManager.getInstance().engineClient = null
         SunshineRuntimeManager.getInstance().captureRecovery = null

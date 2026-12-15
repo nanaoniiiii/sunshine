@@ -195,7 +195,15 @@ object InputBroker {
         SunshineRuntimeManager.getInstance().handleKeyboardEvent(androidCode, down, modifiers)
     }
     @JvmStatic fun text(value: String) {
-        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(value.toCharArray()) ?: return
+        if (value.isEmpty() || value.toByteArray(Charsets.UTF_8).size > com.alkaidlab.sunshine.usb.UsbTextPolicy.LIMIT) return
+        // Keep entire text packets in order in the host process, including
+        // clipboard-backed CJK followed by ordinary ASCII.
+        if (com.alkaidlab.sunshine.service.SunshineEngineBridge.injectText(value)) return
+        val events = runCatching { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(value.toCharArray()) }.getOrNull()
+        if (events == null) {
+            SunshineRuntimeManager.getInstance().handleRemoteText(value)
+            return
+        }
         events.forEach { SunshineRuntimeManager.getInstance().handleKeyboardEvent(it.keyCode, it.action == KeyEvent.ACTION_DOWN, it.metaState) }
     }
     @JvmStatic fun handleTouchPacket(action: Int, flags: Int, id: Long, x: Float, y: Float, pressure: Float, area: Float, rotation: Float) {

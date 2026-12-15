@@ -30,6 +30,7 @@ fun ExperimentalScreen(viewModel: SunshineViewModel, onBack: () -> Unit = {}) {
             Text(saveError.orEmpty(), color = AccentRed)
             TextButton(onClick = viewModel::retrySettingsSave) { Text("重试") }
         } }
+        item { UsbManagementSettings() }
         item { ControllerSettings { testingController = true } }
         item { SectionCard("三星 DeX", Icons.Default.DesktopWindows) {
             Text("在设置 → 虚拟屏打开“第二屏桌面模式”，再选择设备自带桌面（DeX 等）。默认开启虚拟屏只进行主屏息屏串流。",
@@ -38,7 +39,7 @@ fun ExperimentalScreen(viewModel: SunshineViewModel, onBack: () -> Unit = {}) {
                 color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
         } }
         item { SectionCard("第二屏刷新率", Icons.Default.Speed) {
-            SettingSwitch("请求高刷新率", "按 Moonlight 请求帧率配置第二屏，无需更改接收端程序", draft?.get("experimental_desktop_high_refresh") != "false", draft != null) {
+            SettingSwitch("请求高刷新率", "按 Moonlight 请求帧率配置第二屏，无需更改接收端程序", draft?.get("experimental_desktop_high_refresh") == "true", draft != null) {
                 viewModel.editSetting("experimental_desktop_high_refresh", it.toString())
             }
             Text("例如接收端请求 120 FPS 时，尝试创建 120 Hz 第二屏。显示刷新率与串流帧率分别记录，便于确认实际效果。",

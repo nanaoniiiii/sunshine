@@ -560,7 +560,7 @@ class SunshineRuntimeManager private constructor() {
         val refreshRate = minOf(native?.requestedFps?.takeIf { it > 0 } ?: session.fps, streamingSettings.value.maxFps).coerceIn(15, 240)
         val systemDesktop = props["virtual_screen_desktop"] == "system"
         val samsungDex = systemDesktop && Build.MANUFACTURER.equals("samsung", true)
-        val highRefresh = props["experimental_desktop_high_refresh"] != "false"
+        val highRefresh = props["experimental_desktop_high_refresh"] == "true"
         _virtualScreenState.value = VirtualScreenState(busy = true, width = width, height = height, mode = mode)
         try {
             val client = displayClient()
@@ -1530,6 +1530,67 @@ class SunshineRuntimeManager private constructor() {
 
     fun handleMouseButton(button: Int, isDown: Boolean) {
         com.alkaidlab.sunshine.engine.InputBroker.handleLeftMouseButton(!isDown)
+    }
+
+    // Stock Android apps (including unmodified DroidDeck) consume clipboard and
+    // Ctrl+V through their ordinary Android input/clipboard interfaces.
+    private val remoteTextHandler = Handler(Looper.getMainLooper())
+    private val pendingRemoteText = ArrayDeque<PendingRemoteText>()
+    private var remoteTextBusy = false
+    private data class PendingRemoteText(val text: String, val sessions: Set<Long>, val display: Int, val current: () -> Boolean)
+
+    private fun usbTextEnabled(): Boolean =
+        context?.getSharedPreferences("usb_management", Context.MODE_PRIVATE)?.getBoolean("enabled", false) == true
+
+    fun handleRemoteText(value: String, current: () -> Boolean = { true }) {
+        val sessions = activeSessionsFlow.value.map { it.videoThreadId }.toSet()
+        val display = sourceDisplayId
+        remoteTextHandler.post {
+            if (!com.alkaidlab.sunshine.usb.UsbTextPolicy.validInput(isStreaming.value, current(), value, sessions.isNotEmpty()))
+                return@post
+            if (pendingRemoteText.size >= 8) return@post
+            pendingRemoteText.addLast(PendingRemoteText(value, sessions, display, current))
+            drainRemoteText()
+        }
+    }
+
+    private fun drainRemoteText() {
+        if (remoteTextBusy) return
+        val request = pendingRemoteText.removeFirstOrNull() ?: return
+        fun stillCurrent() = request.current() && isStreaming.value &&
+            sourceDisplayId == request.display && activeSessionsFlow.value.map { it.videoThreadId }.toSet() == request.sessions &&
+            !_virtualScreenState.value.busy
+        if (!stillCurrent()) { drainRemoteText(); return }
+        val events = runCatching { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(request.text.toCharArray()) }.getOrNull()
+        if (events != null) {
+            events.forEach { handleKeyboardEvent(it.keyCode, it.action == KeyEvent.ACTION_DOWN, it.metaState) }
+            drainRemoteText()
+            return
+        }
+        fun clipboardTargetUnlocked() = request.display != Display.DEFAULT_DISPLAY ||
+            context?.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false
+        if (!com.alkaidlab.sunshine.usb.UsbTextPolicy.mayPaste(usbTextEnabled(), isStreaming.value, request.current(), request.text, request.sessions.isNotEmpty()) ||
+            !clipboardTargetUnlocked()) { drainRemoteText(); return }
+        val manager = context?.getSystemService(android.content.ClipboardManager::class.java)
+        if (manager == null) { drainRemoteText(); return }
+        if (runCatching { manager.setPrimaryClip(android.content.ClipData.newPlainText("Sunshine", request.text)) }.isFailure) {
+            drainRemoteText(); return
+        }
+        remoteTextBusy = true
+        // Give the stock guest clipboard listener time to publish the text before
+        // Ctrl+V. Do not read or monitor the user's clipboard in the background.
+        remoteTextHandler.postDelayed({
+            if (stillCurrent() && usbTextEnabled() && clipboardTargetUnlocked()) pasteAndroidClipboard()
+            remoteTextBusy = false
+            drainRemoteText()
+        }, 180)
+    }
+
+    fun pasteAndroidClipboard() {
+        handleKeyboardEvent(KeyEvent.KEYCODE_CTRL_LEFT, true, KeyEvent.META_CTRL_ON)
+        handleKeyboardEvent(KeyEvent.KEYCODE_V, true, KeyEvent.META_CTRL_ON)
+        handleKeyboardEvent(KeyEvent.KEYCODE_V, false, KeyEvent.META_CTRL_ON)
+        handleKeyboardEvent(KeyEvent.KEYCODE_CTRL_LEFT, false, 0)
     }
 
     fun handleKeyboardEvent(keyCode: Int, isDown: Boolean, modifiers: Int) {

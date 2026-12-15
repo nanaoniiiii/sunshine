@@ -5,6 +5,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsDraftTest {
+    @Test fun experimentalHighRefreshDefaultsOffAndPreservesOptIn() {
+        val key = "experimental_desktop_high_refresh"
+        assertEquals("false", SettingsDraft.from(ConfigResponse())[key])
+        assertEquals("true", SettingsDraft.from(ConfigResponse(experimentalDesktopHighRefresh = "true"))[key])
+    }
     @Test fun virtualScreenStartsWithPrimaryPanelOffUntilSecondDesktopIsExplicitlyEnabled() {
         assertEquals("screen_off", SettingsDraft.from(ConfigResponse())["virtual_screen_mode"])
         assertEquals("screen_off", SettingsDraft.from(ConfigResponse(virtualScreenDesktop = "system"))["virtual_screen_mode"])
