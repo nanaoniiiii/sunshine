@@ -27,7 +27,7 @@ data class ConfigResponse(
     @SerializedName("virtual_screen_desktop") val virtualScreenDesktop: String = "sunshine",
     @SerializedName("virtual_screen_density") val virtualScreenDensity: String = "240",
     @SerializedName("experimental_samsung_dex") val experimentalSamsungDex: String = "false",
-    @SerializedName("experimental_desktop_high_refresh") val experimentalDesktopHighRefresh: String = "true",
+    @SerializedName("experimental_desktop_high_refresh") val experimentalDesktopHighRefresh: String = "false",
     @SerializedName("auto_scale") val autoScale: String = "true",
     @SerializedName("address_family") val addressFamily: String = "both",
     @SerializedName("max_stream_fps") val maxStreamFps: String = "240",
