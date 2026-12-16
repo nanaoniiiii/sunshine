@@ -1,6 +1,9 @@
 package com.alkaidlab.sunshine.service
 
 import com.alkaidlab.sunshine.usb.PogoPointer
+import com.alkaidlab.sunshine.usb.UsbSwipe
+import com.alkaidlab.sunshine.usb.UsbSwipeActions
+import android.view.KeyEvent
 import com.alkaidlab.sunshine.usb.PointerClickPulse
 import com.alkaidlab.sunshine.usb.UsbPointerOrientation
 import org.junit.Assert.*
@@ -421,5 +424,77 @@ class UsbPointerOrientationTest {
             contact(p,0,-1);assertEquals(PogoPointer.Frame(drag=-1),p.frame(secondAt+150,0))
             assertEquals(0,p.flushTap(secondAt+700))
         }
+    }
+
+    @Test fun threeAndFourFingerVerticalSwipesFollowDisplayRotationAndFireOnceOnFinalLift() {
+        val up = listOf(0 to -180,180 to 0,0 to 180,-180 to 0)
+        for (rotation in 0..3) for (count in 3..4) for (direction in listOf(1,-1)) {
+            val p=PogoPointer()
+            for (slot in 0 until count) contact(p,slot,slot+1,300+slot*80,500)
+            assertEquals(PogoPointer.Frame(),p.frame(100,rotation))
+            val (rawX,rawY)=up[rotation]
+            for (slot in 0 until count) move(p,slot,300+slot*80+rawX*direction,500+rawY*direction)
+            assertEquals(PogoPointer.Frame(),p.frame(150,rotation))
+            for (slot in count-1 downTo 1) {
+                contact(p,slot,-1);assertEquals(PogoPointer.Frame(),p.frame(160L+(count-slot)*5,rotation))
+            }
+            contact(p,0,-1)
+            val expected=when(count) {
+                3 -> if(direction==1) UsbSwipe.THREE_UP else UsbSwipe.THREE_DOWN
+                else -> if(direction==1) UsbSwipe.FOUR_UP else UsbSwipe.FOUR_DOWN
+            }
+            assertEquals(PogoPointer.Frame(swipe=expected),p.frame(190,rotation))
+            assertEquals(PogoPointer.Frame(),p.frame(200,rotation))
+        }
+    }
+
+    @Test fun fourthFingerJoiningAnInitialThreeFingerContactChangesGestureCount() {
+        val p=PogoPointer()
+        for(slot in 0..2) contact(p,slot,slot+1,300+slot*80,500)
+        p.frame(100,0)
+        contact(p,3,4,540,500);p.frame(115,0)
+        for(slot in 0..3) move(p,slot,300+slot*80,320)
+        assertEquals(PogoPointer.Frame(),p.frame(150,0))
+        for(slot in 0..3) contact(p,slot,-1)
+        assertEquals(PogoPointer.Frame(swipe=UsbSwipe.FOUR_UP),p.frame(180,0))
+    }
+
+    @Test fun horizontalOrReversedMultiFingerMovementDoesNotTriggerSystemShortcut() {
+        for(reversal in listOf(false,true)) {
+            val p=PogoPointer()
+            for(slot in 0..2) contact(p,slot,slot+1,300+slot*80,500)
+            p.frame(100,0)
+            for(slot in 0..2) move(p,slot,300+slot*80+if(reversal) 0 else 160,500+if(reversal) -180 else 0)
+            p.frame(140,0)
+            if(reversal) {
+                for(slot in 0..2) move(p,slot,300+slot*80,480)
+                p.frame(155,0)
+            }
+            for(slot in 0..2) contact(p,slot,-1)
+            assertEquals(PogoPointer.Frame(),p.frame(180,0))
+        }
+    }
+
+    @Test fun lateThirdFingerDuringEstablishedScrollDoesNotNavigate() {
+        val p=PogoPointer()
+        contact(p,0,1,300,500);contact(p,1,2,400,500);p.frame(100,0)
+        move(p,0,300,400);move(p,1,400,400);p.frame(150,0)
+        contact(p,2,3,500,400);p.frame(300,0)
+        for(slot in 0..2) move(p,slot,300+slot*100,200)
+        p.frame(350,0)
+        for(slot in 0..2) contact(p,slot,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(370,0))
+    }
+
+    @Test fun nativeAndGuestGesturesUseSeparateShortcutTargets() {
+        assertEquals(listOf(KeyEvent.KEYCODE_APP_SWITCH), UsbSwipeActions.androidKeys(UsbSwipe.THREE_UP))
+        assertEquals(listOf(KeyEvent.KEYCODE_HOME),UsbSwipeActions.androidKeys(UsbSwipe.THREE_DOWN))
+        assertEquals(UsbSwipeActions.GuestChord("W",listOf("META")),UsbSwipeActions.guestChord(UsbSwipe.THREE_UP))
+        assertEquals(UsbSwipeActions.GuestChord("F12",listOf("CTRL")),UsbSwipeActions.guestChord(UsbSwipe.THREE_DOWN))
+        assertEquals(UsbSwipeActions.GuestChord("UP",listOf("META","CTRL")),UsbSwipeActions.guestChord(UsbSwipe.FOUR_UP))
+        assertEquals(UsbSwipeActions.GuestChord("DOWN",listOf("META","CTRL")),UsbSwipeActions.guestChord(UsbSwipe.FOUR_DOWN))
+        assertEquals(true,UsbSwipeActions.guestFocus("mCurrentFocus=Window{abc u0 com.droiddeck.launcher/com.droiddeck.launcher.SessionActivity}"))
+        assertEquals(false,UsbSwipeActions.guestFocus("mCurrentFocus=Window{abc u0 com.sec.android.app.launcher/.Launcher}"))
+        assertNull(UsbSwipeActions.guestFocus("mCurrentFocus=null"))
     }
 }
