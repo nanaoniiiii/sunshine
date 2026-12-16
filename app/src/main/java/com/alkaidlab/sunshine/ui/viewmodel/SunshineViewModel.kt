@@ -17,6 +17,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import com.alkaidlab.sunshine.service.BootCaptureBootstrap
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -220,8 +224,26 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     val logs: StateFlow<List<String>> = SunshineLogManager.logsFlow
 
     // Permission and System States
-    private val _isMediaProjectionGranted = MutableStateFlow(false)
-    val isMediaProjectionGranted: StateFlow<Boolean> = _isMediaProjectionGranted.asStateFlow()
+    private val _isMediaProjectionGranted = MutableStateFlow(runtime.getMediaProjection() != null)
+    private fun automaticCaptureEligible(): Boolean {
+        val app = getApplication<Application>()
+        return _serviceStartup.value.instantConnect && BootCaptureBootstrap.authorized(app) &&
+            android.provider.Settings.canDrawOverlays(app)
+    }
+
+    private val captureStartupCheck = MutableStateFlow(automaticCaptureEligible())
+    private fun captureState(granted: Boolean, checking: Boolean, preparation: BootCaptureBootstrap.Preparation): CaptureUiState =
+        CaptureUiPolicy.resolve(
+            granted = granted || runtime.getMediaProjection() != null,
+            automaticEligible = automaticCaptureEligible(),
+            waitingForStartup = checking && preparation == BootCaptureBootstrap.Preparation.Idle,
+            preparing = preparation == BootCaptureBootstrap.Preparation.Preparing,
+        )
+
+    val captureUiState = combine(_isMediaProjectionGranted, captureStartupCheck, BootCaptureBootstrap.preparation, _serviceStartup) {
+        granted, checking, preparation, _ -> captureState(granted, checking, preparation)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly,
+        captureState(_isMediaProjectionGranted.value, captureStartupCheck.value, BootCaptureBootstrap.preparation.value))
 
     private val _isShizukuGranted = MutableStateFlow(false)
     val isShizukuGranted: StateFlow<Boolean> = _isShizukuGranted.asStateFlow()
@@ -241,6 +263,11 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     val pinRequested = runtime.pinRequested
 
     init {
+        if (captureStartupCheck.value) viewModelScope.launch {
+            // Fall back only if startup never dispatched a recovery attempt.
+            delay(12_000)
+            captureStartupCheck.value = false
+        }
         startSettingsAutosave()
         startPolling()
     }

@@ -1,8 +1,16 @@
 package com.alkaidlab.sunshine.usb
 
 import android.content.Context
+import android.view.InputDevice
+import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.os.*
 import android.util.Log
+import android.util.Base64
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.concurrent.TimeUnit
 import com.alkaidlab.sunshine.controller.ControllerNative
 import com.alkaidlab.sunshine.service.IUsbPointerService
 import java.io.File
@@ -24,6 +32,9 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private val lock = Any()
     private val thread = HandlerThread("Sunshine-USB-Pointer-IO").apply { start() }
     private val handler = Handler(thread.looper)
+    private val shellContext = context
+    private val swipeThread = HandlerThread("Sunshine-USB-Swipe").apply { start() }
+    private val swipeHandler = Handler(swipeThread.looper)
     private var loadError = false
     private var running = false
     private var owner: IBinder? = null
@@ -158,6 +169,72 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
         check(emit(button=code,down=true))
         tapCount += count.toLong()
     }
+    private fun shellResult(vararg args: String): String? = runCatching {
+        val process = ProcessBuilder(*args).redirectErrorStream(true).start()
+        if (!process.waitFor(2,TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            null
+        } else if (process.exitValue() == 0) {
+            process.inputStream.bufferedReader().use { it.readText() }
+        } else null
+    }.getOrNull()
+
+    private fun dispatchSwipe(swipe: UsbSwipe) {
+        // Do not block the evdev input thread while querying focus or sending key chords.
+        swipeHandler.post {
+            if (!synchronized(lock) { running }) return@post
+            val focus = shellResult("sh","-c","dumpsys window displays | grep -m 1 'mCurrentFocus='")
+                ?: return@post
+            val guest = UsbSwipeActions.guestFocus(focus) ?: return@post
+            if (guest) {
+                // This is the existing, shell-DUMP-protected DroidDeck input API,
+                // not arbitrary guest command execution. The APK remains untouched.
+                val chord = UsbSwipeActions.guestChord(swipe)
+                val payload = JSONObject().put("type","key").put("key",chord.key)
+                    .put("modifiers",JSONArray(chord.modifiers)).put("action","tap").put("holdMs",40)
+                val request = Base64.encodeToString(payload.toString().toByteArray(Charsets.UTF_8),Base64.NO_WRAP)
+                val result = shellResult("content","call","--uri","content://com.droiddeck.launcher.agent",
+                    "--method","input","--extra","request:s:$request")
+                traceUsbPointer("swipe action=$swipe guest=true delivered=${result?.contains("\"ok\":true") == true}")
+                // A guest error must never fall back to Home/Recents on Android.
+                return@post
+            }
+            val keys = UsbSwipeActions.androidKeys(swipe)
+            val held = mutableListOf<Int>()
+            val downTime = SystemClock.uptimeMillis()
+            fun meta(): Int = held.fold(0) { state,code -> state or when(code) {
+                KeyEvent.KEYCODE_META_LEFT -> KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON
+                KeyEvent.KEYCODE_CTRL_LEFT -> KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+                KeyEvent.KEYCODE_ALT_LEFT -> KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+                KeyEvent.KEYCODE_SHIFT_LEFT -> KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+                else -> 0
+            } }
+            val manager = shellContext.getSystemService(Context.INPUT_SERVICE) ?: return@post
+            val inject = runCatching {
+                manager.javaClass.getMethod("injectInputEvent",InputEvent::class.java,Int::class.javaPrimitiveType)
+            }.getOrNull() ?: return@post
+            fun send(code: Int, action: Int): Boolean {
+                val ev = KeyEvent(downTime,SystemClock.uptimeMillis(),action,code,0,meta(),
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,0,KeyEvent.FLAG_FROM_SYSTEM,InputDevice.SOURCE_KEYBOARD)
+                return runCatching {
+                    InputEvent::class.java.getMethod("setDisplayId",Int::class.javaPrimitiveType).invoke(ev,0)
+                    inject.invoke(manager,ev,0) == true
+                }.getOrDefault(false)
+            }
+            try {
+                for (key in keys) {
+                    held.add(key)
+                    if (!send(key,KeyEvent.ACTION_DOWN)) break
+                }
+            } finally {
+                while (held.isNotEmpty()) {
+                    val key = held.removeAt(held.lastIndex)
+                    send(key,KeyEvent.ACTION_UP)
+                }
+            }
+            traceUsbPointer("swipe action=$swipe guest=$guest")
+        }
+    }
     private val poll = object : Runnable {
         override fun run() {
             val waiting = synchronized(lock) {
@@ -222,6 +299,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                             check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
                                             if(frame.drag < 0) gestureLeft(d,false)
                                             if(frame.tap!=0) startClick(d,frame.tap,frame.clickCount)
+                                            frame.swipe?.let(::dispatchSwipe)
                                         } else check(emit(d.x,d.y,d.wheel,d.hwheel))
                                         d.x=0;d.y=0;d.wheel=0;d.hwheel=0;reportCount++
                                     }
@@ -254,6 +332,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private fun stopLocked() {
         running=false; if(wakeFd>=0)ControllerNative.wake(wakeFd)
         handler.removeCallbacks(poll)
+        swipeHandler.removeCallbacksAndMessages(null)
         inputs.keys.toList().forEach(::release)
         if(virtualFd>=0) {ControllerNative.destroyGamepad(virtualFd);virtualFd=-1}
         detail="stopped";nextScan=0L;recentReportAgeMs=0;peakReportAgeMs=0
@@ -261,6 +340,6 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     override fun stop() = synchronized(lock) { stopLocked() }
     override fun destroy() {
         synchronized(lock) {stopLocked(); runCatching{owner?.unlinkToDeath(death,0)};owner=null}
-        handler.post {if(wakeFd>=0)ControllerNative.close(wakeFd);if(watchFd>=0)ControllerNative.close(watchFd);System.exit(0)}
+        handler.post {if(wakeFd>=0)ControllerNative.close(wakeFd);if(watchFd>=0)ControllerNative.close(watchFd);swipeThread.quitSafely();System.exit(0)}
     }
 }

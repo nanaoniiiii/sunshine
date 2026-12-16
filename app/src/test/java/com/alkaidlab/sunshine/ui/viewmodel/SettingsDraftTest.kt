@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsDraftTest {
+    @Test fun freshConfigDoesNotSelectNativeDexOrHighRefresh() {
+        val config = ConfigResponse()
+        assertEquals("false", config.experimentalSamsungDex)
+        val draft = SettingsDraft.from(config)
+        assertFalse(draft.checked("experimental_desktop_high_refresh"))
+        assertEquals("sunshine", draft["virtual_screen_desktop"])
+    }
     @Test fun experimentalHighRefreshDefaultsOffAndPreservesOptIn() {
         val key = "experimental_desktop_high_refresh"
         assertEquals("false", SettingsDraft.from(ConfigResponse())[key])

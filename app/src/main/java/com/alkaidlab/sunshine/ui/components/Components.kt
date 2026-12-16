@@ -82,7 +82,7 @@ fun SettingSwitch(title: String, description: String, checked: Boolean, enabled:
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(description, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            if (description.isNotBlank()) Text(description, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
         }
         Switch(checked, onCheckedChange, enabled = enabled,
             modifier = Modifier.semantics { contentDescription = title })

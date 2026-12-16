@@ -30,7 +30,14 @@ fun ControllerSettings(onTest: () -> Unit) {
     var recording by remember { mutableStateOf(false) }
     var seconds by remember { mutableIntStateOf(15) }
     SectionCard("手柄与遥控适配器", Icons.Default.SportsEsports) {
-        SettingSwitch("全局适配器", "随 Sunshine 服务启动，未连接串流也可操作手机", enabled, true, ControllerAdapter::setEnabled)
+        SettingSwitch("全局适配器", if (enabled) "随 Sunshine 服务启动，未连接串流也可操作手机" else "", enabled, true) { next ->
+            if (!next) {
+                selected = null
+                recording = false
+            }
+            ControllerAdapter.setEnabled(next)
+        }
+        if (!enabled) return@SectionCard
         Text(status.detail, color = TextSecondary)
         FilledTonalButton(onClick = onTest) { Text("打开手柄测试页面") }
         Text(if (status.systemNavigation) "系统控件层级导航已连接" else "系统控件层级导航未连接", color = TextSecondary)
@@ -65,7 +72,7 @@ fun ControllerSettings(onTest: () -> Unit) {
         }
         Text("系统导航保留组合键固定有效，防止自定义后无法返回。遥控器电源键打开系统电源菜单，由系统确认关机。", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
-    if (recording) {
+    if (enabled && recording) {
         LaunchedEffect(captured) {
             if (captured != null) {
                 if (!captured!!.startsWith("SYS_") && captured != "ESCAPE") selected = captured
@@ -81,7 +88,7 @@ fun ControllerSettings(onTest: () -> Unit) {
             text = { Text("支持本机手柄、遥控器和 Moonlight 手柄。等待 $seconds 秒，当前按键只用于录入。") },
             confirmButton = { TextButton(onClick = { recording = false }) { Text("取消") } })
     }
-    selected?.let { token ->
+    selected?.takeIf { enabled }?.let { token ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text("绑定 $token") },
             text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 ControllerAction.values().forEach { action ->

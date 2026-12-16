@@ -17,7 +17,7 @@ internal object UsbPointerOrientation {
 internal class PogoPointer(private val trace: (String) -> Unit = {}) {
     // drag: +1 presses synthetic BTN_LEFT before any movement; -1 releases it.
     data class Frame(val dx: Int = 0, val dy: Int = 0, val wheel: Int = 0, val hwheel: Int = 0,
-        val tap: Int = 0, val drag: Int = 0, val clickCount: Int = 1)
+        val tap: Int = 0, val drag: Int = 0, val clickCount: Int = 1, val swipe: UsbSwipe? = null)
     private data class Contact(val tracking: Int, var x: Int? = null, var y: Int? = null, var tool: Int = 0)
     private data class Position(val tracking: Int, val x: Float, val y: Float)
     private val contacts = linkedMapOf<Int, Contact>()
@@ -44,6 +44,46 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
     private var initialSpan: Float? = null
     private var scrollX = 0f
     private var scrollY = 0f
+    private var swipeFingers = 0
+    private var swipeOrigin = emptyMap<Int, Position>()
+    private var swipeCandidate: UsbSwipe? = null
+    private var swipeCancelled = false
+
+    private fun resetSwipe() {
+        swipeFingers = 0; swipeOrigin = emptyMap(); swipeCandidate = null; swipeCancelled = false
+    }
+
+    private fun updateSwipe(active: Map<Int, Position>, rotation: Int, time: Long) {
+        if (maxFingers > 4 || physicalButton || buttons.isNotEmpty() || tapDrag || rotation != lastRotation) {
+            swipeCancelled = true; swipeCandidate = null; return
+        }
+        if (maxFingers < 3 || swipeCancelled || active.size != maxFingers) return
+        // Do not transform an established two-finger scroll into a system gesture
+        // because another finger happened to brush the pad late.
+        if (swipeFingers == 0 && multi == MultiGesture.SCROLL && time - (start ?: time) > 120L) {
+            swipeCancelled = true; return
+        }
+        if (swipeFingers != active.size) {
+            swipeFingers = active.size; swipeOrigin = active; swipeCandidate = null; return
+        }
+        val deltas = active.mapNotNull { (id,position) ->
+            val origin = swipeOrigin[id]?.takeIf { it.tracking == position.tracking } ?: return@mapNotNull null
+            UsbPointerOrientation.delta(position.x-origin.x,position.y-origin.y,rotation)
+        }
+        if (deltas.size != active.size) { swipeCancelled = true; swipeCandidate = null; return }
+        val dx = deltas.map { it.first }.average().toFloat()
+        val dy = deltas.map { it.second }.average().toFloat()
+        // Require all fingers to travel coherently in the same vertical direction,
+        // and commit only on the final lift; reversal cancels the gesture.
+        val coherent = abs(dy) >= SWIPE_DISTANCE && abs(dx) <= abs(dy) * .65f &&
+            deltas.all { (_,y) -> y * dy > 0f && abs(y) >= abs(dy) * .35f }
+        swipeCandidate = if (coherent) when (active.size) {
+            3 -> if (dy < 0) UsbSwipe.THREE_UP else UsbSwipe.THREE_DOWN
+            4 -> if (dy < 0) UsbSwipe.FOUR_UP else UsbSwipe.FOUR_DOWN
+            else -> null
+        } else null
+        if (swipeCandidate != null) distance = maxOf(distance,TAP_SLOP)
+    }
 
     private fun clearScroll() {
         multi = MultiGesture.UNDECIDED; initialSpan = null
@@ -98,7 +138,7 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
     fun reset() {
         contacts.clear(); previous = emptyMap(); slot = 0; lastRotation = -1
         start = null; dragStartedAt = null; lastTap = null; distance = 0f; maxFingers = 0; origins.clear()
-        physicalButton = false; buttons.clear(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll()
+        physicalButton = false; buttons.clear(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll(); resetSwipe()
     }
 
     fun frame(time: Long, rotation: Int): Frame {
@@ -113,6 +153,7 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
         if (rotationChanged) {
             lastTap = null; clearScroll(); dragCandidate = false; pendingX = 0f; pendingY = 0f
             if (start != null) distance = TAP_SLOP
+            swipeCancelled = true; swipeCandidate = null
         }
         if (active.isEmpty()) {
             // An incomplete report or a repeated slot record isn't a finger lift.
@@ -124,6 +165,7 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
                 distance < TAP_SLOP && !physicalButton && buttons.isEmpty() && !rotationChanged) {
                 when (maxFingers) { 1 -> 272; 2 -> 273; 3 -> 274; else -> 0 }
             } else 0
+            val swipe = swipeCandidate?.takeIf { !swipeCancelled && !physicalButton && !tapDrag && !rotationChanged }
             val release = if (tapDrag) -1 else 0
             val doubleClick = tap == 272 && secondTouch
             val defer = tap == 272 && !secondTouch
@@ -132,8 +174,9 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
             if (elapsed != null) trace("lift fingers=$maxFingers durationMs=$elapsed excursion=${distance.toInt()} pending=$defer clicks=" +
                 (if (doubleClick) 2 else if (completedTap != 0) 1 else 0) + " releaseDrag=$tapDrag")
             previous = emptyMap(); start = null; dragStartedAt = null; distance = 0f; maxFingers = 0; origins.clear()
-            physicalButton = buttons.isNotEmpty(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll()
-            return Frame(tap = completedTap, drag = release, clickCount = if (doubleClick) 2 else 1)
+            physicalButton = buttons.isNotEmpty(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll(); resetSwipe()
+            if (swipe != null) trace("swipe committed $swipe")
+            return Frame(tap = if (swipe != null) 0 else completedTap, drag = release, clickCount = if (doubleClick) 2 else 1, swipe = swipe)
         }
 
         var drag = 0
@@ -189,6 +232,7 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
             distance = maxOf(distance, hypot(position.x-origin.x, position.y-origin.y))
         }
 
+        updateSwipe(active,rotation,time)
         if (buttons.isNotEmpty() || tapDrag) {
             // A pressing thumb or an extra finger cannot change an established drag into scrolling.
             clearScroll()
@@ -271,6 +315,7 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
         private const val DOUBLE_TAP_MS = 350L
         private const val TAP_SLOP = 45f
         private const val MULTI_SLOP = 30f
+        private const val SWIPE_DISTANCE = 120f
         private const val SCROLL_START_SLOP = 10f
         private const val SCROLL_STEP = 45f
     }
