@@ -215,6 +215,10 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                             // Press before movement, release after movement. Physical and
                                             // synthesized buttons are independently owned across all devices.
                                             if(frame.drag > 0) { gestureLeft(d,true); dragCount++ }
+                                            // Do not drag for the tail end of an unrelated single-click
+                                            // pulse when a new contact starts moving immediately.
+                                            if (frame.drag <= 0 && (frame.dx != 0 || frame.dy != 0) && d.clicks.isSingle(272))
+                                                finishClick(d,272)
                                             check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
                                             if(frame.drag < 0) gestureLeft(d,false)
                                             if(frame.tap!=0) startClick(d,frame.tap,frame.clickCount)
