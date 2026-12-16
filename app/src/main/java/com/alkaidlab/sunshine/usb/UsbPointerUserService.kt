@@ -2,9 +2,14 @@ package com.alkaidlab.sunshine.usb
 
 import android.content.Context
 import android.os.*
+import android.util.Log
 import com.alkaidlab.sunshine.controller.ControllerNative
 import com.alkaidlab.sunshine.service.IUsbPointerService
 import java.io.File
+
+private fun traceUsbPointer(message: String) {
+    if (Log.isLoggable("SunshineUsbPointer", Log.DEBUG)) Log.d("SunshineUsbPointer", message)
+}
 
 /** Shell-backed, process-owned global pointer remapper. It never opens keyboards or display touchscreens. */
 class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
@@ -37,7 +42,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private var peakReportAgeMs = 0L
     private var detail = "waiting"
     private data class Physical(val fd: Int, val vid: Int, val pid: Int, val kind: String,
-        val pogo: PogoPointer = PogoPointer(), val held: MutableSet<Int> = mutableSetOf(),
+        val pogo: PogoPointer = PogoPointer { traceUsbPointer(it) }, val held: MutableSet<Int> = mutableSetOf(),
         var x: Int = 0, var y: Int = 0, var wheel: Int = 0, var hwheel: Int = 0,
         var gestureLeft: Boolean = false, var dropped: Boolean = false,
         val clicks: PointerClickPulse = PointerClickPulse()) {
@@ -77,11 +82,13 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     override fun status(): String = synchronized(lock) { "$detail; devices=${inputs.size}; reports=$reportCount; taps=$tapCount; drags=$dragCount; inputAge=${recentReportAgeMs}ms; peakAge=${peakReportAgeMs}ms; rotation=$rotation" }
     private fun emit(dx: Int = 0, dy: Int = 0, wheel: Int = 0, hwheel: Int = 0, button: Int = 0, down: Boolean = false): Boolean {
         if (dx == 0 && dy == 0 && wheel == 0 && hwheel == 0 && button == 0) return true
+        if (button != 0) traceUsbPointer("virtual button=$button down=$down")
         return virtualFd >= 0 && ControllerNative.writeUsbVirtualMouse(virtualFd, dx.coerceIn(-32767,32767), dy.coerceIn(-32767,32767),
             wheel.coerceIn(-127,127), hwheel.coerceIn(-127,127), button, down)
     }
     private fun release(path: String) {
         val input = inputs.remove(path) ?: return
+        traceUsbPointer("release physical kind=${input.kind}")
         (input.held + input.clicks.buttons + if (input.gestureLeft) setOf(272) else emptySet()).forEach { code ->
             if (inputs.values.none { it.holds(code) }) emit(button=code, down=false)
         }
@@ -167,58 +174,68 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                     expireClicks(now)
                     // Native returns 2 on idle timeout, 3 only for wake/hotplug.
                     // Do not re-enumerate every /dev/input node after each idle poll.
-                    for ((path,d) in inputs.toList()) {
-                        val data=ControllerNative.read(d.fd)
-                        if (data.size>=3 && data[0]<0) { release(path); continue }
-                        for (i in 0 until data.size-2 step 3) {
-                            val type=data[i];val code=data[i+1];val v=data[i+2]
-                            // Discard the rest of a lost report; incomplete contacts are unsafe.
-                            if (d.dropped) {
-                                if (type == 0 && code == 0) d.dropped = false
-                                continue
-                            }
-                            when(type) {
-                                1 -> if(v==0||v==1) sendButton(d,code,v==1)
-                                2 -> when(code) {0->d.x+=v;1->d.y+=v;6->d.hwheel+=v;8->d.wheel+=v}
-                                3 -> if(d.kind=="pogo") d.pogo.abs(code,v)
-                                0 -> if(code==3) { // SYN_DROPPED: cancel held state and await a new report.
-                                    gestureLeft(d,false)
-                                    d.clicks.codes.toList().forEach { finishClick(d,it) }
-                                    d.held.toList().forEach { sendButton(d,it,false) }
-                                    d.dropped=true; d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
-                                } else if(code==0) {
-                                    // EVIOCSCLOCKID uses CLOCK_MONOTONIC; subtract modulo 32 bits.
-                                    val at = SystemClock.uptimeMillis()
-                                    val age = (at.toInt() - v).toLong().coerceAtLeast(0L)
-                                    recentReportAgeMs = age
-                                    peakReportAgeMs = maxOf(peakReportAgeMs, age)
-                                    if(d.kind=="pogo") {
-                                        val reportTime = at - age
-                                        val timedTap = d.pogo.flushTap(reportTime)
-                                        if(timedTap!=0) startClick(d,timedTap)
-                                        if(d.pogo.flushDrag(reportTime)) { gestureLeft(d,true); dragCount++ }
-                                        val frame=d.pogo.frame(reportTime,rotation)
-                                        // Press before movement, release after movement. Physical and
-                                        // synthesized buttons are independently owned across all devices.
-                                        if(frame.drag > 0) { gestureLeft(d,true); dragCount++ }
-                                        check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
-                                        if(frame.drag < 0) gestureLeft(d,false)
-                                        if(frame.tap!=0) startClick(d,frame.tap,frame.clickCount)
-                                    } else check(emit(d.x,d.y,d.wheel,d.hwheel))
-                                    d.x=0;d.y=0;d.wheel=0;d.hwheel=0;reportCount++
+                    val backlog = mutableSetOf<Int>()
+                    deviceLoop@ for ((path,d) in inputs.toList()) {
+                        // Drain queued reports before firing wall-clock tap timers.
+                        // A second touch may be queued in the next native batch
+                        // under CPU pressure. Firing the first click early would
+                        // make a later drag look like window-manager double click.
+                        for (batch in 0 until 8) {
+                            val data=ControllerNative.read(d.fd)
+                            if (data.size>=3 && data[0]<0) { release(path); continue@deviceLoop }
+                            for (i in 0 until data.size-2 step 3) {
+                                val type=data[i];val code=data[i+1];val v=data[i+2]
+                                // Discard the rest of a lost report; incomplete contacts are unsafe.
+                                if (d.dropped) {
+                                    if (type == 0 && code == 0) d.dropped = false
+                                    continue
+                                }
+                                when(type) {
+                                    1 -> if(v==0||v==1) sendButton(d,code,v==1)
+                                    2 -> when(code) {0->d.x+=v;1->d.y+=v;6->d.hwheel+=v;8->d.wheel+=v}
+                                    3 -> if(d.kind=="pogo") d.pogo.abs(code,v)
+                                    0 -> if(code==3) { // SYN_DROPPED: cancel held state and await a new report.
+                                        traceUsbPointer("SYN_DROPPED kind=${d.kind}")
+                                        gestureLeft(d,false)
+                                        d.clicks.codes.toList().forEach { finishClick(d,it) }
+                                        d.held.toList().forEach { sendButton(d,it,false) }
+                                        d.dropped=true; d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
+                                    } else if(code==0) {
+                                        // EVIOCSCLOCKID uses CLOCK_MONOTONIC; subtract modulo 32 bits.
+                                        val at = SystemClock.uptimeMillis()
+                                        val age = (at.toInt() - v).toLong().coerceAtLeast(0L)
+                                        recentReportAgeMs = age
+                                        peakReportAgeMs = maxOf(peakReportAgeMs, age)
+                                        if(d.kind=="pogo") {
+                                            val reportTime = at - age
+                                            val timedTap = d.pogo.flushTap(reportTime)
+                                            if(timedTap!=0) startClick(d,timedTap)
+                                            if(d.pogo.flushDrag(reportTime)) { gestureLeft(d,true); dragCount++ }
+                                            val frame=d.pogo.frame(reportTime,rotation)
+                                            // Press before movement, release after movement. Physical and
+                                            // synthesized buttons are independently owned across all devices.
+                                            if(frame.drag > 0) { gestureLeft(d,true); dragCount++ }
+                                            check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
+                                            if(frame.drag < 0) gestureLeft(d,false)
+                                            if(frame.tap!=0) startClick(d,frame.tap,frame.clickCount)
+                                        } else check(emit(d.x,d.y,d.wheel,d.hwheel))
+                                        d.x=0;d.y=0;d.wheel=0;d.hwheel=0;reportCount++
+                                    }
                                 }
                             }
+                            if (data.size < 128 * 3) break
+                            if (batch == 7) backlog.add(d.fd)
                         }
                     }
                     val drainedAt = SystemClock.uptimeMillis()
-                    inputs.values.forEach { d ->
+                    inputs.values.filter { it.fd !in backlog }.forEach { d ->
                         val tap = d.pogo.flushTap(drainedAt)
                         if (tap != 0) startClick(d,tap)
                         if (d.pogo.flushDrag(drainedAt)) { gestureLeft(d,true); dragCount++ }
                     }
                     expireClicks(drainedAt)
                     // Drain ready input first; device discovery must not delay queued reports.
-                    if ((flags and 3) == 3 || now >= nextScan) {
+                    if (backlog.isEmpty() && ((flags and 3) == 3 || now >= nextScan)) {
                         scan(now)
                         nextScan = if (virtualFd >= 0 && inputs.isEmpty() && now < virtualReadyAt) virtualReadyAt else now + 1000
                     }
