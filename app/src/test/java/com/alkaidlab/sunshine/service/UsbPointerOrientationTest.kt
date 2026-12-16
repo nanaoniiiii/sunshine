@@ -1,6 +1,7 @@
 package com.alkaidlab.sunshine.service
 
 import com.alkaidlab.sunshine.usb.PogoPointer
+import com.alkaidlab.sunshine.usb.PointerClickPulse
 import com.alkaidlab.sunshine.usb.UsbPointerOrientation
 import org.junit.Assert.*
 import org.junit.Test
@@ -89,10 +90,10 @@ class UsbPointerOrientationTest {
             val p=PogoPointer()
             firstTap(p,rotation)
             contact(p,0,2)
-            assertEquals(PogoPointer.Frame(drag=1),p.frame(250,rotation))
+            assertEquals(PogoPointer.Frame(),p.frame(250,rotation))
             move(p,0,170,230)
             val (dx,dy)=UsbPointerOrientation.delta(70f,30f,rotation)
-            assertEquals(PogoPointer.Frame(dx=dx.toInt(),dy=dy.toInt()),p.frame(270,rotation))
+            assertEquals(PogoPointer.Frame(dx=dx.toInt(),dy=dy.toInt(),drag=1),p.frame(270,rotation))
             contact(p,1,3,500,500)
             move(p,0,180,240)
             val (dx2,dy2)=UsbPointerOrientation.delta(10f,10f,rotation)
@@ -107,9 +108,9 @@ class UsbPointerOrientationTest {
         val p=PogoPointer()
         firstTap(p,0)
         contact(p,0,2)
-        assertEquals(PogoPointer.Frame(drag=1),p.frame(200,0))
+        assertEquals(PogoPointer.Frame(),p.frame(200,0))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(drag=-1),p.frame(250,0))
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(250,0))
         contact(p,0,3)
         assertEquals(PogoPointer.Frame(),p.frame(280,0))
         contact(p,0,-1)
@@ -134,14 +135,16 @@ class UsbPointerOrientationTest {
     @Test fun physicalClickTakesOverTapDragAndRotationCancelsSyntheticHold() {
         val p=PogoPointer()
         firstTap(p,0); contact(p,0,2)
-        assertEquals(1,p.frame(200,0).drag)
-        p.button(272,true); move(p,0,130,200)
+        assertEquals(0,p.frame(200,0).drag)
+        move(p,0,160,200); assertEquals(1,p.frame(215,0).drag)
+        p.button(272,true); move(p,0,190,200)
         assertEquals(PogoPointer.Frame(dx=30,drag=-1),p.frame(220,0))
         p.button(272,false); contact(p,0,-1)
         assertEquals(PogoPointer.Frame(),p.frame(250,0))
         val rotated=PogoPointer()
         firstTap(rotated,0); contact(rotated,0,3)
-        assertEquals(1,rotated.frame(200,0).drag)
+        assertEquals(0,rotated.frame(200,0).drag)
+        move(rotated,0,160,200); assertEquals(1,rotated.frame(205,0).drag)
         assertEquals(PogoPointer.Frame(drag=-1),rotated.frame(210,1))
         contact(rotated,0,-1)
         assertEquals(PogoPointer.Frame(),rotated.frame(250,1))
@@ -184,7 +187,8 @@ class UsbPointerOrientationTest {
 
     @Test fun resetDropsPendingDoubleTapAndSyntheticHold() {
         val p=PogoPointer()
-        firstTap(p,0);contact(p,0,2);assertEquals(1,p.frame(200,0).drag)
+        firstTap(p,0);contact(p,0,2);assertEquals(0,p.frame(200,0).drag)
+        move(p,0,160,200);assertEquals(1,p.frame(210,0).drag)
         p.reset()
         assertEquals(PogoPointer.Frame(),p.frame(210,0))
         contact(p,0,3);assertEquals(PogoPointer.Frame(),p.frame(220,0))
@@ -211,5 +215,88 @@ class UsbPointerOrientationTest {
                 assertEquals(PogoPointer.Frame(),p.frame(140,rotation))
             }
         }
+    }
+
+    @Test fun ordinaryLightTapSurvivesSensorJitterAndTrackingIdRefresh() {
+        val p=PogoPointer()
+        contact(p,0,1);p.frame(100,1)
+        for (i in 1..20) {
+            val x=100+if(i%2==0) 0 else 3
+            move(p,0,x,200)
+            p.frame(100L+i*4,1)
+        }
+        // Same nearby contact on a firmware ID refresh: no jump and no lost tap.
+        contact(p,0,2,103,200)
+        assertEquals(PogoPointer.Frame(),p.frame(190,1))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(210,1))
+        // A separate single tap remains a single click.
+        contact(p,0,3);p.frame(650,1);contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(720,1))
+    }
+
+    @Test fun realMovementReturningToOriginDoesNotBecomeTap() {
+        val p=PogoPointer()
+        contact(p,0,1);p.frame(100,0)
+        move(p,0,180,200);p.frame(120,0)
+        move(p,0,100,200);p.frame(140,0)
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(160,0))
+    }
+
+    @Test fun clickPulseKeepsButtonDownUntilDeadlineAndCanBeReleasedBeforeDrag() {
+        val pulse=PointerClickPulse()
+        assertEquals(Long.MAX_VALUE,pulse.nextDeadline)
+        pulse.press(272,100)
+        assertEquals(setOf(272),pulse.buttons)
+        assertEquals(130L,pulse.nextDeadline)
+        assertEquals(emptyList<Int>(),pulse.due(129))
+        assertEquals(listOf(272),pulse.due(130))
+        assertTrue(pulse.release(272))
+        assertFalse(pulse.release(272))
+        assertEquals(Long.MAX_VALUE,pulse.nextDeadline)
+        pulse.press(272,200);pulse.press(273,210)
+        assertEquals(230L,pulse.nextDeadline)
+        assertTrue(pulse.release(272)) // finish first click before second contact starts drag
+        assertEquals(setOf(273),pulse.buttons)
+        assertEquals(240L,pulse.nextDeadline)
+    }
+
+    @Test fun sequentialTwoFingerLandingAndLiftNeverMovesPointer() {
+        for (rotation in 0..3) {
+            val p=PogoPointer()
+            contact(p,0,1,300,300);p.frame(100,rotation)
+            move(p,0,310,315)
+            assertEquals(PogoPointer.Frame(),p.frame(112,rotation))
+            contact(p,1,2,500,500)
+            assertEquals(PogoPointer.Frame(),p.frame(125,rotation))
+            move(p,0,310,415);move(p,1,500,600)
+            val scroll=p.frame(150,rotation)
+            assertEquals(0,scroll.dx);assertEquals(0,scroll.dy)
+            assertEquals(1,kotlin.math.abs(scroll.wheel)+kotlin.math.abs(scroll.hwheel))
+            contact(p,1,-1);p.frame(160,rotation)
+            move(p,0,330,435)
+            assertEquals(PogoPointer.Frame(),p.frame(170,rotation))
+            contact(p,0,-1)
+            assertEquals(PogoPointer.Frame(),p.frame(180,rotation))
+        }
+    }
+
+    @Test fun recentSingleTapDoesNotTurnSequentialTwoFingerScrollIntoDrag() {
+        val p=PogoPointer();firstTap(p,0)
+        contact(p,0,2);assertEquals(PogoPointer.Frame(),p.frame(200,0))
+        move(p,0,110,210);assertEquals(PogoPointer.Frame(),p.frame(210,0))
+        contact(p,1,3,300,400);assertEquals(PogoPointer.Frame(),p.frame(220,0))
+        move(p,0,110,310);move(p,1,300,500)
+        assertEquals(PogoPointer.Frame(wheel=1),p.frame(250,0))
+        contact(p,0,-1);contact(p,1,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(270,0))
+    }
+
+    @Test fun initialSmallOneFingerMoveIsDeliveredAfterChordWindowWithoutOngoingDelay() {
+        val p=PogoPointer();contact(p,0,1);p.frame(100,0)
+        move(p,0,110,200);assertEquals(PogoPointer.Frame(),p.frame(110,0))
+        move(p,0,120,200);assertEquals(PogoPointer.Frame(dx=20),p.frame(145,0))
+        move(p,0,125,200);assertEquals(PogoPointer.Frame(dx=5),p.frame(146,0))
     }
 }
