@@ -53,7 +53,7 @@ class UsbPointerOrientationTest {
             val scrolled = p.frame(130, rotation)
             assertEquals(0, scrolled.dx)
             assertEquals(0, scrolled.dy)
-            assertEquals(1, kotlin.math.abs(scrolled.wheel) + kotlin.math.abs(scrolled.hwheel))
+            assertEquals(2, kotlin.math.abs(scrolled.wheel) + kotlin.math.abs(scrolled.hwheel))
             p.abs(57, -1); p.abs(47, 1); p.abs(57, -1)
             assertEquals(0, p.frame(140, rotation).tap)
         }
@@ -172,7 +172,7 @@ class UsbPointerOrientationTest {
         val p=PogoPointer()
         contact(p,0,1);contact(p,1,2,300,400);p.frame(100,0)
         move(p,0,200,300);move(p,1,400,500)
-        assertEquals(PogoPointer.Frame(wheel=1,hwheel=-1),p.frame(130,0))
+        assertEquals(PogoPointer.Frame(wheel=2,hwheel=-2),p.frame(130,0))
         contact(p,1,-1);assertEquals(PogoPointer.Frame(),p.frame(140,0))
         move(p,0,300,400);assertEquals(PogoPointer.Frame(),p.frame(150,0))
         contact(p,0,-1);assertEquals(PogoPointer.Frame(),p.frame(160,0))
@@ -204,10 +204,10 @@ class UsbPointerOrientationTest {
         val down = listOf(0 to 100, -100 to 0, 0 to -100, 100 to 0)
         for (rotation in 0..3) {
             for ((raw, expected) in listOf(
-                right[rotation] to PogoPointer.Frame(hwheel=-1),
-                down[rotation] to PogoPointer.Frame(wheel=1),
-                (-right[rotation].first to -right[rotation].second) to PogoPointer.Frame(hwheel=1),
-                (-down[rotation].first to -down[rotation].second) to PogoPointer.Frame(wheel=-1)
+                right[rotation] to PogoPointer.Frame(hwheel=-2),
+                down[rotation] to PogoPointer.Frame(wheel=2),
+                (-right[rotation].first to -right[rotation].second) to PogoPointer.Frame(hwheel=2),
+                (-down[rotation].first to -down[rotation].second) to PogoPointer.Frame(wheel=-2)
             )) {
                 val p=PogoPointer()
                 contact(p,0,1,300,300); contact(p,1,2,500,500)
@@ -280,7 +280,7 @@ class UsbPointerOrientationTest {
             move(p,0,310,415);move(p,1,500,600)
             val scroll=p.frame(150,rotation)
             assertEquals(0,scroll.dx);assertEquals(0,scroll.dy)
-            assertEquals(1,kotlin.math.abs(scroll.wheel)+kotlin.math.abs(scroll.hwheel))
+            assertEquals(2,kotlin.math.abs(scroll.wheel)+kotlin.math.abs(scroll.hwheel))
             contact(p,1,-1);p.frame(160,rotation)
             move(p,0,330,435)
             assertEquals(PogoPointer.Frame(),p.frame(170,rotation))
@@ -295,7 +295,7 @@ class UsbPointerOrientationTest {
         move(p,0,110,210);assertEquals(PogoPointer.Frame(),p.frame(210,0))
         contact(p,1,3,300,400);assertEquals(PogoPointer.Frame(tap=272),p.frame(220,0))
         move(p,0,110,310);move(p,1,300,500)
-        assertEquals(PogoPointer.Frame(wheel=1),p.frame(250,0))
+        assertEquals(PogoPointer.Frame(wheel=2),p.frame(250,0))
         contact(p,0,-1);contact(p,1,-1)
         assertEquals(PogoPointer.Frame(),p.frame(270,0))
     }
@@ -333,5 +333,80 @@ class UsbPointerOrientationTest {
         pulse.advance(272,190)
         assertEquals(emptySet<Int>(),pulse.buttons)
         assertEquals(Long.MAX_VALUE,pulse.nextDeadline)
+    }
+
+    @Test fun repeatedTrackingIdAndPartialReportsAreNotFingerRelease() {
+        val p=PogoPointer();contact(p,0,1);p.frame(100,0)
+        p.abs(57,1) // repeated ID, no redundant axes
+        assertEquals(PogoPointer.Frame(),p.frame(110,0))
+        p.abs(57,2);p.abs(53,101) // new ID, Y arrives in a separate report
+        assertEquals(PogoPointer.Frame(),p.frame(120,0))
+        assertEquals(Long.MAX_VALUE,p.nextTapDeadline)
+        p.abs(54,200);p.frame(130,0);contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(140,0))
+        assertEquals(272,p.flushTap(391))
+    }
+
+    @Test fun reportedPalmIsIgnoredAndNeverBecomesClick() {
+        val p=PogoPointer();contact(p,0,1,300,300);p.abs(55,2)
+        assertEquals(PogoPointer.Frame(),p.frame(100,0))
+        contact(p,0,-1);assertEquals(PogoPointer.Frame(),p.frame(150,0))
+        assertEquals(0,p.flushTap(500))
+        contact(p,0,2);p.frame(600,0)
+        contact(p,1,3,400,500);p.abs(55,2);p.frame(610,0)
+        contact(p,1,-1);contact(p,0,-1);p.frame(650,0)
+        assertEquals(272,p.flushTap(901))
+    }
+
+    @Test fun asymmetricPinchRemainsPinchEvenWithCentroidMotion() {
+        val p=PogoPointer();contact(p,0,1,300,300);contact(p,1,2,500,300);p.frame(100,0)
+        move(p,0,170,300);move(p,1,560,300)
+        assertEquals(PogoPointer.Frame(),p.frame(120,0))
+        // Subsequent translation may have a large centroid delta but the
+        // gesture already locked as pinch and must not become scroll.
+        move(p,0,170,500);move(p,1,560,500)
+        assertEquals(PogoPointer.Frame(),p.frame(150,0))
+        contact(p,0,-1);contact(p,1,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(180,0))
+    }
+
+    @Test fun slowTwoFingerScrollAccumulatesAndLocksWithoutClick() {
+        val p=PogoPointer();contact(p,0,1,300,300);contact(p,1,2,500,300);p.frame(100,0)
+        var wheels=0
+        for(i in 1..20) {
+            move(p,0,300,300+i*5);move(p,1,500,300+i*5)
+            val frame=p.frame(100L+i*5,0)
+            assertEquals(0,frame.dx);assertEquals(0,frame.dy)
+            wheels+=frame.wheel
+        }
+        assertEquals(2,wheels)
+        contact(p,0,-1);contact(p,1,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(220,0))
+    }
+
+    @Test fun slowSecondContactStartsDragAtSubMillimeterMovementInsteadOfBecomingDoubleClick() {
+        val p=PogoPointer();firstTap(p,0)
+        contact(p,0,2);assertEquals(PogoPointer.Frame(),p.frame(200,0))
+        move(p,0,106,200);assertEquals(PogoPointer.Frame(),p.frame(206,0))
+        move(p,0,112,200);assertEquals(PogoPointer.Frame(dx=12,drag=1),p.frame(212,0))
+        move(p,0,115,200);assertEquals(PogoPointer.Frame(dx=3),p.frame(213,0))
+        contact(p,0,-1);assertEquals(PogoPointer.Frame(drag=-1),p.frame(225,0))
+        assertEquals(0,p.flushTap(600))
+    }
+
+    @Test fun secondTapJitterRemainsDoubleClickAndNeverStartsDrag() {
+        val p=PogoPointer();firstTap(p,0)
+        contact(p,0,2);p.frame(200,0)
+        move(p,0,104,203);assertEquals(PogoPointer.Frame(),p.frame(220,0))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272,clickCount=2),p.frame(240,0))
+    }
+
+    @Test fun shortScrollNeedsOnlyThreeMillimetersForFirstWheelStep() {
+        val p=PogoPointer();contact(p,0,1,300,300);contact(p,1,2,500,300);p.frame(100,0)
+        move(p,0,300,315);move(p,1,500,315)
+        assertEquals(PogoPointer.Frame(),p.frame(105,0))
+        move(p,0,300,345);move(p,1,500,345)
+        assertEquals(PogoPointer.Frame(wheel=1),p.frame(115,0))
     }
 }
