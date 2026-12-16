@@ -64,7 +64,7 @@ class UsbCdcSerialTest {
         assertNull(UsbCdcSerial.parseOpen(identity + coding.bytes() + byteArrayOf(0)))
     }
 
-    @Test fun authenticatedSerialRoundTripAndCloseRelease() {
+    @Test fun localSerialRoundTripAndCloseRelease() {
         val closed = CountDownLatch(1)
         var sent = byteArrayOf()
         UsbPeerSession().use { peer ->
@@ -86,7 +86,6 @@ class UsbCdcSerialTest {
                 val input = DataInputStream(socket.getInputStream())
                 val name = "/dev/bus/usb/001/003".toByteArray()
                 val identity = ByteBuffer.allocate(6 + name.size).putInt(1003).putShort(name.size.toShort()).put(name).array()
-                output.write(peer.token.toByteArray())
                 output.writeByte(9); output.writeInt(identity.size); output.write(identity)
                 assertEquals(0, input.readInt())
                 output.writeByte(2); output.writeShort(2); output.write(byteArrayOf(42, 7))

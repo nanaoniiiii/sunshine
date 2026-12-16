@@ -1,6 +1,5 @@
-"""Sunshine local USB peer: explicit authorization; uses stdin/stdout, never OS clipboard."""
+"""Sunshine local USB peer: opt-in loopback; uses stdin/stdout, never OS clipboard."""
 import argparse
-import getpass
 import json
 import re
 import socket
@@ -8,17 +7,18 @@ import struct
 import sys
 
 
-def exchange(port, token, mode, payload=b""):
-    if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
-        raise ValueError("invalid pairing token")
+LOCAL_PORT = 47991
+
+def exchange(port, mode, payload=b""):
     if len(payload) > 65536:
         raise ValueError("64 KiB payload limit")
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-        sock.sendall(token.encode("ascii") + struct.pack(">BI", mode, len(payload)) + payload)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.sendall(struct.pack(">BI", mode, len(payload)) + payload)
         with sock.makefile("rb") as stream:
             header = stream.read(4)
             if len(header) != 4:
-                raise ConnectionError("pairing refused or session closed")
+                raise ConnectionError("peer unavailable or session closed")
             size = struct.unpack(">i", header)[0]
             if size < 0:
                 raise RuntimeError("transfer denied, unavailable, or not yet accepted")
@@ -65,17 +65,16 @@ def transfer_result(value, requested, is_in):
     return count, value[2:]
 
 
-def serial_pty(port, token, payload, configured=False):
-    """Expose an authenticated CDC byte stream as one POSIX PTY."""
+def serial_pty(port, payload, configured=False):
+    """Expose a local CDC byte stream as one POSIX PTY."""
     import os
     import pty
     import select
     import tty
 
-    if not re.fullmatch(r"[0-9a-f]{32}", token):
-        raise ValueError("invalid pairing token")
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock, sock.makefile("rb") as stream:
-        sock.sendall(token.encode("ascii") + struct.pack(">BI", 9, len(payload)) + payload)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.sendall(struct.pack(">BI", 9, len(payload)) + payload)
 
         def count():
             value = stream.read(4)
@@ -127,7 +126,7 @@ def serial_pty(port, token, payload, configured=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", type=int)
+    parser.add_argument("port", type=int, nargs="?", default=LOCAL_PORT)
     parser.add_argument("command", choices=["text", "clipboard-send", "clipboard-read", "dap", "text-read",
                                            "usb-list", "usb-in", "usb-out", "usb-descriptor", "usb-serial-pty"])
     parser.add_argument("--device-id", type=int)
@@ -147,14 +146,13 @@ def main():
         coding_option = any(v is not None for v in (args.baud, args.data_bits, args.parity, args.stop_bits))
         if coding_option and (mode != 9 or args.baud is None):
             raise ValueError("serial line coding requires usb-serial-pty and an explicit --baud")
-        token = getpass.getpass("Sunshine pairing token: ")
         if mode == 9:
             payload = identity(args.device_id, args.device_name)
             if coding_option:
                 payload += struct.pack("<IBBB", args.baud, 2 if args.stop_bits == 2 else 0,
                                        {"none": 0, "odd": 1, "even": 2}[args.parity or "none"],
                                        args.data_bits or 8)
-            serial_pty(args.port, token, payload, configured=coding_option)
+            serial_pty(args.port, payload, configured=coding_option)
         elif mode == 7:
             direction_in = args.command == "usb-in"
             if args.endpoint is None or bool(args.endpoint & 0x80) != direction_in:
@@ -165,14 +163,14 @@ def main():
                 raise ValueError("OUT payload size does not match --length")
             payload = transfer_payload(args.device_id, args.device_name, args.interface,
                                        args.endpoint, length, data)
-            result = exchange(args.port, token, mode, payload)
+            result = exchange(args.port, mode, payload)
             count, data = transfer_result(result, length, direction_in)
             if direction_in:
                 sys.stdout.buffer.write(data)
             else:
                 print(count)
         elif mode == 8:
-            result = exchange(args.port, token, mode, identity(args.device_id, args.device_name))
+            result = exchange(args.port, mode, identity(args.device_id, args.device_name))
             if len(result) != 18 or result[0] != 18 or result[1] != 1:
                 raise ValueError("invalid USB device descriptor")
             print(json.dumps({
@@ -186,7 +184,7 @@ def main():
             }, indent=2))
         else:
             payload = b"" if mode in (3, 5, 6) else sys.stdin.buffer.read(1025 if mode == 4 else 65537)
-            result = exchange(args.port, token, mode, payload)
+            result = exchange(args.port, mode, payload)
             if mode in (3, 4, 5):
                 sys.stdout.buffer.write(result)
             elif mode == 6:

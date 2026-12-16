@@ -207,7 +207,7 @@ internal object UsbPeerManager {
         if (!enabled(application)) return@synchronized false
         if (_session.value?.isOpen() == true) return@synchronized true
         closeLocked()
-        val next = runCatching { UsbPeerSession() }.getOrNull() ?: return@synchronized false
+        val next = runCatching { UsbPeerSession(listenPort = UsbPeerSession.LOCAL_PORT) }.getOrNull() ?: return@synchronized false
         try {
             val usb = GenericUsbForwarder(application) { enabled(application) }
             next.allowUsb(usb)

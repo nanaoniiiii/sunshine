@@ -8,27 +8,27 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** One explicitly opened local pairing. Any transfer remains private to this session. */
+/** Opt-in, plaintext loopback peer. The master switch is the only app-side permission. */
 internal class UsbPeerSession(
     lifetimeMs: Long? = null,
     private val nanoTime: () -> Long = System::nanoTime,
+    listenPort: Int = 0,
 ) : Closeable {
     private val deadline = lifetimeMs?.let { nanoTime() + it.coerceIn(100, 120_000) * 1_000_000 }
     enum class Kind { TEXT, CLIPBOARD }
     data class Transfer(val kind: Kind, val text: String)
 
-    val token = ByteArray(16).also(SecureRandom()::nextBytes)
-        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    private val expected = token.toByteArray(Charsets.US_ASCII)
     private val active = AtomicBoolean(true)
-    private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 500 }
+    private val server = ServerSocket().apply {
+        reuseAddress = true
+        bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), listenPort), 8)
+        soTimeout = 500
+    }
     val port = server.localPort
     private val client = AtomicReference<Socket?>()
     private val serialSocket = AtomicReference<Socket?>()
@@ -75,6 +75,7 @@ internal class UsbPeerSession(
                     var handedOff = false
                     try {
                     client.set(socket)
+                    socket.tcpNoDelay = true
                     if (!isOpen()) return@socketScope
                     var requestDeadline = System.nanoTime() + 1_500_000_000L
                     val input = DataInputStream(object : FilterInputStream(socket.getInputStream()) {
@@ -93,8 +94,6 @@ internal class UsbPeerSession(
                         }
                     })
                     val output = DataOutputStream(socket.getOutputStream())
-                    val provided = ByteArray(expected.size).also(input::readFully)
-                    if (!MessageDigest.isEqual(provided, expected)) return@socketScope
                     val command = input.readUnsignedByte()
                     val length = input.readInt()
                     if (length !in 0..LIMIT) return@socketScope
@@ -115,9 +114,8 @@ internal class UsbPeerSession(
                                         else channel.use serial@{
                                             if (!isOpen() || !channel.valid()) return@serial
                                             output.writeInt(0)
-                                            val stopAt = System.nanoTime() + 120_000_000_000L
-                                            while (isOpen() && channel.valid() && System.nanoTime() < stopAt) {
-                                                requestDeadline = minOf(stopAt, System.nanoTime() + 2_000_000_000L)
+                                            while (isOpen() && channel.valid()) {
+                                                requestDeadline = System.nanoTime() + 2_000_000_000L
                                                 val op = input.readUnsignedByte()
                                                 if (op == 0) break
                                                 if (op !in 1..2) break
@@ -218,5 +216,8 @@ internal class UsbPeerSession(
         offeredText.set(null)
     }
 
-    companion object { const val LIMIT = 64 * 1024 }
+    companion object {
+        const val LIMIT = 64 * 1024
+        const val LOCAL_PORT = 47991
+    }
 }
