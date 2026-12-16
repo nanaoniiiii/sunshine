@@ -32,7 +32,8 @@ class UsbPointerOrientationTest {
         val p=PogoPointer()
         p.abs(57,1);p.abs(53,10);p.abs(54,20);p.frame(10,1)
         p.abs(57,-1)
-        assertEquals(272,p.frame(80,1).tap)
+        assertEquals(0,p.frame(80,1).tap)
+        assertEquals(272,p.flushTap(331))
     }
 
     @Test fun physicalLeftDragTracksMovingFingerEvenWithPressingThumbInAllRotations() {
@@ -82,7 +83,8 @@ class UsbPointerOrientationTest {
         contact(p,0,1)
         assertEquals(PogoPointer.Frame(),p.frame(100,rotation))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(150,rotation))
+        assertEquals(PogoPointer.Frame(),p.frame(150,rotation))
+        assertEquals(401L,p.nextTapDeadline)
     }
 
     @Test fun tapThenTapAndDragPressesBeforeMotionAndReleasesOnLiftInEveryRotation() {
@@ -110,20 +112,22 @@ class UsbPointerOrientationTest {
         contact(p,0,2)
         assertEquals(PogoPointer.Frame(),p.frame(200,0))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(250,0))
+        assertEquals(PogoPointer.Frame(tap=272,clickCount=2),p.frame(250,0))
         contact(p,0,3)
         assertEquals(PogoPointer.Frame(),p.frame(280,0))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(320,0))
+        assertEquals(PogoPointer.Frame(),p.frame(320,0))
+        assertEquals(272,p.flushTap(571))
     }
 
     @Test fun expiredDoubleTapAndPhysicalButtonDoNotStartTapDrag() {
         val p=PogoPointer()
         firstTap(p,0)
+        assertEquals(272,p.flushTap(401))
         contact(p,0,2)
         assertEquals(PogoPointer.Frame(),p.frame(451,0))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(500,0))
+        assertEquals(PogoPointer.Frame(),p.frame(500,0))
         p.button(273,true); contact(p,0,3)
         assertEquals(PogoPointer.Frame(),p.frame(550,0))
         move(p,0,130,220)
@@ -229,10 +233,13 @@ class UsbPointerOrientationTest {
         contact(p,0,2,103,200)
         assertEquals(PogoPointer.Frame(),p.frame(190,1))
         contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(210,1))
+        assertEquals(PogoPointer.Frame(),p.frame(210,1))
+        assertEquals(0,p.flushTap(460))
+        assertEquals(272,p.flushTap(461))
         // A separate single tap remains a single click.
         contact(p,0,3);p.frame(650,1);contact(p,0,-1)
-        assertEquals(PogoPointer.Frame(tap=272),p.frame(720,1))
+        assertEquals(PogoPointer.Frame(),p.frame(720,1))
+        assertEquals(272,p.flushTap(971))
     }
 
     @Test fun realMovementReturningToOriginDoesNotBecomeTap() {
@@ -286,7 +293,7 @@ class UsbPointerOrientationTest {
         val p=PogoPointer();firstTap(p,0)
         contact(p,0,2);assertEquals(PogoPointer.Frame(),p.frame(200,0))
         move(p,0,110,210);assertEquals(PogoPointer.Frame(),p.frame(210,0))
-        contact(p,1,3,300,400);assertEquals(PogoPointer.Frame(),p.frame(220,0))
+        contact(p,1,3,300,400);assertEquals(PogoPointer.Frame(tap=272),p.frame(220,0))
         move(p,0,110,310);move(p,1,300,500)
         assertEquals(PogoPointer.Frame(wheel=1),p.frame(250,0))
         contact(p,0,-1);contact(p,1,-1)
@@ -298,5 +305,33 @@ class UsbPointerOrientationTest {
         move(p,0,110,200);assertEquals(PogoPointer.Frame(),p.frame(110,0))
         move(p,0,120,200);assertEquals(PogoPointer.Frame(dx=20),p.frame(145,0))
         move(p,0,125,200);assertEquals(PogoPointer.Frame(dx=5),p.frame(146,0))
+    }
+
+    @Test fun secondContactMustNotEmitClickUntilReleaseOrDragClassification() {
+        val p=PogoPointer();firstTap(p,0)
+        assertEquals(0,p.flushTap(250))
+        contact(p,0,2);assertEquals(PogoPointer.Frame(),p.frame(250,0))
+        assertEquals(Long.MAX_VALUE,p.nextTapDeadline)
+        assertEquals(511L,p.nextDragDeadline)
+        assertFalse(p.flushDrag(510))
+        assertTrue(p.flushDrag(511))
+        assertEquals(0,p.flushTap(600))
+        move(p,0,140,200);assertEquals(PogoPointer.Frame(dx=40),p.frame(620,0))
+        contact(p,0,-1);assertEquals(PogoPointer.Frame(drag=-1),p.frame(650,0))
+        assertEquals(0,p.flushTap(1000))
+    }
+
+    @Test fun trueDoubleClickIsTwoSeparatedDownUpPulses() {
+        val pulse=PointerClickPulse()
+        pulse.press(272,100,2)
+        assertEquals(setOf(272),pulse.buttons)
+        pulse.advance(272,130)
+        assertEquals(emptySet<Int>(),pulse.buttons)
+        assertEquals(160L,pulse.nextDeadline)
+        pulse.advance(272,160)
+        assertEquals(setOf(272),pulse.buttons)
+        pulse.advance(272,190)
+        assertEquals(emptySet<Int>(),pulse.buttons)
+        assertEquals(Long.MAX_VALUE,pulse.nextDeadline)
     }
 }

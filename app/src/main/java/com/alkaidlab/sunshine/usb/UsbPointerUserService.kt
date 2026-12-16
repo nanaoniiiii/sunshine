@@ -137,20 +137,25 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     }
     private fun finishClicks(code: Int) = inputs.values.forEach { finishClick(it,code) }
     private fun expireClicks(now: Long) {
-        inputs.values.forEach { d -> d.clicks.due(now).forEach { finishClick(d,it) } }
+        inputs.values.forEach { d -> d.clicks.due(now).forEach { code ->
+            val before = inputs.values.any { it.holds(code) }
+            d.clicks.advance(code,now)
+            val after = inputs.values.any { it.holds(code) }
+            if (before != after) check(emit(button=code,down=after))
+        } }
     }
-    private fun startClick(d: Physical, code: Int) {
+    private fun startClick(d: Physical, code: Int, count: Int = 1) {
         finishClicks(code) // independent consecutive taps, never merge two press pulses
         if (inputs.values.any { it.holds(code) }) return
-        d.clicks.press(code,SystemClock.uptimeMillis())
+        d.clicks.press(code,SystemClock.uptimeMillis(),count)
         check(emit(button=code,down=true))
-        tapCount++
+        tapCount += count.toLong()
     }
     private val poll = object : Runnable {
         override fun run() {
             val waiting = synchronized(lock) {
                 if (!running) return
-                val deadline = minOf(nextScan, inputs.values.minOfOrNull { it.clicks.nextDeadline } ?: Long.MAX_VALUE)
+                val deadline = minOf(nextScan, inputs.values.minOfOrNull { minOf(it.clicks.nextDeadline,it.pogo.nextTapDeadline,it.pogo.nextDragDeadline) } ?: Long.MAX_VALUE)
                 inputs.values.map { it.fd }.toIntArray() to
                     (deadline - SystemClock.uptimeMillis()).coerceIn(0, 1000).toInt()
             }
@@ -178,7 +183,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                 3 -> if(d.kind=="pogo") d.pogo.abs(code,v)
                                 0 -> if(code==3) { // SYN_DROPPED: cancel held state and await a new report.
                                     gestureLeft(d,false)
-                                    d.clicks.buttons.toList().forEach { finishClick(d,it) }
+                                    d.clicks.codes.toList().forEach { finishClick(d,it) }
                                     d.held.toList().forEach { sendButton(d,it,false) }
                                     d.dropped=true; d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
                                 } else if(code==0) {
@@ -188,20 +193,30 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                     recentReportAgeMs = age
                                     peakReportAgeMs = maxOf(peakReportAgeMs, age)
                                     if(d.kind=="pogo") {
-                                        val frame=d.pogo.frame(at - age,rotation)
+                                        val reportTime = at - age
+                                        val timedTap = d.pogo.flushTap(reportTime)
+                                        if(timedTap!=0) startClick(d,timedTap)
+                                        if(d.pogo.flushDrag(reportTime)) { gestureLeft(d,true); dragCount++ }
+                                        val frame=d.pogo.frame(reportTime,rotation)
                                         // Press before movement, release after movement. Physical and
                                         // synthesized buttons are independently owned across all devices.
                                         if(frame.drag > 0) { gestureLeft(d,true); dragCount++ }
                                         check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
                                         if(frame.drag < 0) gestureLeft(d,false)
-                                        if(frame.tap!=0) startClick(d,frame.tap)
+                                        if(frame.tap!=0) startClick(d,frame.tap,frame.clickCount)
                                     } else check(emit(d.x,d.y,d.wheel,d.hwheel))
                                     d.x=0;d.y=0;d.wheel=0;d.hwheel=0;reportCount++
                                 }
                             }
                         }
                     }
-                    expireClicks(SystemClock.uptimeMillis())
+                    val drainedAt = SystemClock.uptimeMillis()
+                    inputs.values.forEach { d ->
+                        val tap = d.pogo.flushTap(drainedAt)
+                        if (tap != 0) startClick(d,tap)
+                        if (d.pogo.flushDrag(drainedAt)) { gestureLeft(d,true); dragCount++ }
+                    }
+                    expireClicks(drainedAt)
                     // Drain ready input first; device discovery must not delay queued reports.
                     if ((flags and 3) == 3 || now >= nextScan) {
                         scan(now)
