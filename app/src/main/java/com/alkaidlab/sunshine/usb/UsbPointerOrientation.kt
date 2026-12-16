@@ -267,7 +267,8 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
         private const val DRAG_CHORD_MS = 12L
         private const val DRAG_SLOP = 12f
         private const val TAP_MS = 260L
-        private const val DOUBLE_TAP_MS = 250L
+        // Real Tab S8+ samples showed 266 and 323 ms between tap release and retouch.
+        private const val DOUBLE_TAP_MS = 350L
         private const val TAP_SLOP = 45f
         private const val MULTI_SLOP = 30f
         private const val SCROLL_START_SLOP = 10f
@@ -278,14 +279,15 @@ internal class PogoPointer(private val trace: (String) -> Unit = {}) {
 
 /** Synthetic mouse clicks need a real down/up interval, without blocking input polling. */
 internal class PointerClickPulse {
-    private data class Pulse(var down: Boolean, var deadline: Long, var remaining: Int)
+    private data class Pulse(var down: Boolean, var deadline: Long, var remaining: Int, val single: Boolean)
     private val pending = mutableMapOf<Int, Pulse>()
     val buttons: Set<Int> get() = pending.filterValues { it.down }.keys
     val codes: Set<Int> get() = pending.keys
     val nextDeadline: Long get() = pending.values.minOfOrNull { it.deadline } ?: Long.MAX_VALUE
     fun press(code: Int, now: Long, count: Int = 1) {
-        pending[code] = Pulse(true, now + TouchTiming.CLICK_MS, count.coerceIn(1, 2) - 1)
+        pending[code] = Pulse(true, now + TouchTiming.CLICK_MS, count.coerceIn(1, 2) - 1, count == 1)
     }
+    fun isSingle(code: Int): Boolean = pending[code]?.single == true
     fun release(code: Int) = pending.remove(code)?.down == true
     fun due(now: Long): List<Int> = pending.filterValues { it.deadline <= now }.keys.toList()
     fun advance(code: Int, now: Long) {
