@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -22,10 +23,10 @@ private const val SHIZUKU_GUIDE = "https://shizuku.rikka.app/zh-hans/guide/setup
 private const val SHIZUKU_PLAY = "https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"
 
 @Composable
-fun AboutSection() {
+fun AboutSection(onVersionTap: () -> Unit = {}) {
     SectionCard("关于", Icons.Default.Info) {
         Text("Sunshine for Android", style = MaterialTheme.typography.titleLarge)
-        Text(BuildConfig.VERSION_NAME, color = PrimaryCyan, style = MaterialTheme.typography.bodyMedium)
+        Text(BuildConfig.VERSION_NAME, modifier = Modifier.clickable(onClick = onVersionTap), color = PrimaryCyan, style = MaterialTheme.typography.bodyMedium)
         Text("把 Android 手机或平板作为串流主机，在另一块屏幕上接收画面与声音，并通过 Shizuku 实现远程输入。支持 H.264 / HEVC 硬件编码、主屏息屏串流、独立第二屏桌面、设备配对、应用管理与连接诊断。可使用 Moonlight，也可开发兼容串流协议的自定义接收端。",
             color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
         Text("作者：七鬼 · nanaoniiiii", style = MaterialTheme.typography.bodyLarge)

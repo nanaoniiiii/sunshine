@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -18,12 +19,13 @@ import com.alkaidlab.sunshine.service.StreamDisplayMode
 import com.alkaidlab.sunshine.ui.components.*
 import com.alkaidlab.sunshine.ui.theme.*
 import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
+import com.alkaidlab.sunshine.ui.viewmodel.CaptureUiState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -> Unit,
     onRequestShizuku: () -> Unit, onRequestBatteryOptimization: () -> Unit,
-    onOpenPairing: () -> Unit = {}, onToggleTheme: () -> Unit = {}, darkTheme: Boolean = false) {
+    onOpenPairing: () -> Unit = {}, onToggleTheme: () -> Unit = {}, darkTheme: Boolean = false, onVersionTap: () -> Unit = {}) {
     val running by viewModel.isServiceRunning.collectAsState()
     val ip by viewModel.serviceIp.collectAsState()
     val vpn by viewModel.serviceVpnIp.collectAsState()
@@ -35,7 +37,9 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
     val virtualScreen by viewModel.virtualScreenState.collectAsState()
     val perf by viewModel.perf.collectAsState()
     val diagnostics by viewModel.diagnostics.collectAsState()
-    val capture by viewModel.isMediaProjectionGranted.collectAsState()
+    val captureState by viewModel.captureUiState.collectAsState()
+    val capture = captureState == CaptureUiState.Ready
+    val needsConsent = captureState == CaptureUiState.NeedsConsent
     val shizuku by viewModel.isShizukuGranted.collectAsState()
     val audio by viewModel.isAudioRecordGranted.collectAsState()
     val battery by viewModel.isBatteryOptimizedIgnored.collectAsState()
@@ -64,11 +68,14 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
                     }
                     Text(if (sessions.isNotEmpty()) "${sessions.size} 个客户端已连接"
                         else if (capture) "在 Moonlight 中添加下方地址，然后输入配对码。"
-                        else "先允许屏幕录制，再连接 Moonlight。",
+                        else if (needsConsent) "先允许屏幕录制，再连接 Moonlight。"
+                        else "正在准备屏幕录制…",
                         color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
-                    if (!capture) PrimaryButton(onClick = onRequestMediaProjection, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    if (needsConsent) PrimaryButton(onClick = onRequestMediaProjection, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.ScreenShare, null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp)); Text("允许屏幕录制")
+                    } else if (!capture) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else if (sessions.isNotEmpty()) {
                         PrimaryButton(onClick = viewModel::toggleVirtualScreen,
                             enabled = !virtualScreen.busy && !fullscreenBusy && (virtualScreen.active || shizuku),
@@ -192,7 +199,7 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
             Divider(color = CardBorder)
             PermissionRow("音频录制", "用于传输应用媒体声音", audio, null)
         } }
-        item { Text(BuildConfig.VERSION_NAME, color = TextSecondary, style = MaterialTheme.typography.bodySmall) }
+        item { Text(BuildConfig.VERSION_NAME, modifier = Modifier.clickable(onClick = onVersionTap), color = TextSecondary, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

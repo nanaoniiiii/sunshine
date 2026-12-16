@@ -17,8 +17,8 @@ android {
         minSdk = 29
         targetSdk = 34
         // Calendar name: vYYYY.MM.DD.N; the independent code increases with each release.
-        versionCode = providers.gradleProperty("sunshineVersionCode").orNull?.toInt() ?: 20261049
-        versionName = providers.gradleProperty("sunshineVersionName").orNull ?: "v2026.12.10.2"
+        versionCode = providers.gradleProperty("sunshineVersionCode").orNull?.toInt() ?: 20261050
+        versionName = providers.gradleProperty("sunshineVersionName").orNull ?: "v2026.12.17.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -20,7 +20,7 @@ internal fun UsbManagementSettings() {
     val context = LocalContext.current.applicationContext
     val preferences = remember(context) { context.getSharedPreferences("usb_management", Context.MODE_PRIVATE) }
     var enabled by remember { mutableStateOf(preferences.getBoolean("enabled", false)) }
-    val pointerStatus by UsbGlobalPointerAdapter.status.collectAsState()
+
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
 
@@ -40,7 +40,7 @@ internal fun UsbManagementSettings() {
 
     SectionCard("开发者选项", Icons.Default.Build) {
         SettingSwitch("USB 管理",
-            "开启即长期授权当前可信本机对端使用受支持的 USB 设备；优先使用已授权 Shizuku。关闭即停止转发。", enabled, true) { next ->
+            if (enabled) "开启即长期授权当前可信本机对端使用受支持的 USB 设备；优先使用已授权 Shizuku。关闭即停止转发。" else "", enabled, true) { next ->
             preferences.edit().putBoolean("enabled", next).apply()
             UsbPeerManager.syncIfEnabled(context)
             UsbGlobalPointerAdapter.changed(context)
@@ -51,6 +51,7 @@ internal fun UsbManagementSettings() {
             }
         }
         if (enabled) {
+            val pointerStatus by UsbGlobalPointerAdapter.status.collectAsState()
             Text("外设自动授权，桌面端无需配对令牌；Android 系统许可仍保留。")
             Text("仅本机连接，本机其他应用也能访问，请仅在信任设备上启用。")
             Text(pointerStatus)

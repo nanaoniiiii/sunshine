@@ -259,8 +259,28 @@ fun MainContent(
     onToggleTheme: () -> Unit = {},
     onFollowSystemTheme: () -> Unit = {}
 ) {
+    val experimentalDir = androidx.compose.ui.platform.LocalContext.current.noBackupFilesDir
+    var experimentalUnlocked by remember(experimentalDir) { mutableStateOf(ExperimentalMenuGate.isUnlocked(experimentalDir)) }
+    var experimentalTaps by remember { mutableStateOf(ExperimentalMenuGate.TapState()) }
+    var showExperimentalPassword by remember { mutableStateOf(false) }
+    var experimentalPassword by remember { mutableStateOf("") }
+    var experimentalPasswordError by remember { mutableStateOf(false) }
+    val onVersionTap: () -> Unit = {
+        if (!experimentalUnlocked && !showExperimentalPassword) {
+            experimentalTaps = ExperimentalMenuGate.tap(experimentalTaps, android.os.SystemClock.elapsedRealtime())
+            if (ExperimentalMenuGate.shouldPrompt(experimentalTaps)) {
+                experimentalTaps = ExperimentalMenuGate.TapState()
+                experimentalPassword = ""
+                experimentalPasswordError = false
+                showExperimentalPassword = true
+            }
+        }
+    }
     var selectedTab by rememberSaveable { mutableStateOf(NavigationTab.DASHBOARD) }
     var settingsPage by rememberSaveable { mutableStateOf("settings") }
+    LaunchedEffect(experimentalUnlocked, settingsPage) {
+        if (!experimentalUnlocked && settingsPage == "experimental") settingsPage = "settings"
+    }
     BackHandler(enabled = selectedTab == NavigationTab.SETTINGS && settingsPage != "settings") { settingsPage = "settings" }
     val statusMessage by viewModel.statusMessage.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -299,16 +319,17 @@ fun MainContent(
                         pageStates.SaveableStateProvider(if (selectedTab == NavigationTab.SETTINGS) settingsPage else selectedTab.name) {
                             when (selectedTab) {
                                 NavigationTab.DASHBOARD -> DashboardScreen(viewModel, onRequestMediaProjection,
-                                    onRequestShizuku, onRequestBatteryOptimization, onOpenPairing = { selectedTab = NavigationTab.PAIRING }, onToggleTheme = onToggleTheme, darkTheme = darkTheme)
+                                    onRequestShizuku, onRequestBatteryOptimization, onOpenPairing = { selectedTab = NavigationTab.PAIRING }, onToggleTheme = onToggleTheme, darkTheme = darkTheme, onVersionTap = onVersionTap)
                                 NavigationTab.PAIRING -> PairingScreen(viewModel)
                                 NavigationTab.APPS -> AppsScreen(viewModel)
                                 NavigationTab.SETTINGS -> when (settingsPage) {
                                     "logs" -> LogsScreen(viewModel, onBack = { settingsPage = "settings" })
                                     "faq" -> FaqScreen(onBack = { settingsPage = "settings" })
-                                    "experimental" -> ExperimentalScreen(viewModel, onBack = { settingsPage = "settings" })
+                                    "experimental" -> if (experimentalUnlocked) ExperimentalScreen(viewModel, onBack = { settingsPage = "settings" }) else Unit
                                     else -> SettingsScreen(viewModel, onOpenLogs = { settingsPage = "logs" },
                                         onOpenFaq = { settingsPage = "faq" }, onFollowSystemTheme = onFollowSystemTheme,
-                                        onOpenExperimental = { settingsPage = "experimental" })
+                                        onOpenExperimental = { if (experimentalUnlocked) settingsPage = "experimental" },
+                                        experimentalUnlocked = experimentalUnlocked, onVersionTap = onVersionTap)
                                 }
                             }
                         }
@@ -316,6 +337,41 @@ fun MainContent(
                 }
             }
         }
+    }
+
+    if (showExperimentalPassword) {
+        AlertDialog(
+            onDismissRequest = { showExperimentalPassword = false },
+            title = { Text("解锁实验性功能") },
+            text = {
+                OutlinedTextField(
+                    value = experimentalPassword,
+                    onValueChange = { next ->
+                        if (next.length <= 6 && next.all { it in '0'..'9' }) experimentalPassword = next
+                        experimentalPasswordError = false
+                    },
+                    label = { Text("六位密码") },
+                    singleLine = true,
+                    isError = experimentalPasswordError,
+                    supportingText = { if (experimentalPasswordError) Text("密码错误或无法保存，请重试") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = experimentalPassword.length == 6, onClick = {
+                    if (ExperimentalMenuGate.unlock(experimentalDir, experimentalPassword)) {
+                        experimentalUnlocked = true
+                        showExperimentalPassword = false
+                        experimentalPassword = ""
+                        selectedTab = NavigationTab.SETTINGS
+                        settingsPage = "experimental"
+                    } else experimentalPasswordError = true
+                }) { Text("解锁") }
+            },
+            dismissButton = { TextButton(onClick = { showExperimentalPassword = false }) { Text("取消") } },
+        )
     }
 
     val encoderError by viewModel.encoderError.collectAsState()

@@ -30,7 +30,8 @@ import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
 
 @Composable
 fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, onFollowSystemTheme: () -> Unit = {},
-    onOpenFaq: () -> Unit = {}, onOpenExperimental: () -> Unit = {}) {
+    onOpenFaq: () -> Unit = {}, onOpenExperimental: () -> Unit = {},
+    experimentalUnlocked: Boolean = false, onVersionTap: () -> Unit = {}) {
     val config by viewModel.config.collectAsState()
     val draft by viewModel.settingsDraft.collectAsState()
     val saving by viewModel.configSaving.collectAsState()
@@ -163,9 +164,9 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                         Icon(Icons.Default.ChevronRight, null)
                     }
                 } }
-                item { AboutSection() }
+                item { AboutSection(onVersionTap) }
                 item { AppUpdateCard() }
-                item { SectionCard("实验性功能", Icons.Default.Science) {
+                if (experimentalUnlocked) item { SectionCard("实验性功能", Icons.Default.Science) {
                     TextButton(onClick = onOpenExperimental, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Science, null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp)); Text("实验性功能", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)

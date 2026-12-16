@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 
 /** Requests coalesce; foreign recording is observed, never stopped or repeatedly replaced. */
 class BootCaptureBootstrap(private val context: Context, private val scope: CoroutineScope) {
+    enum class Preparation { Idle, Preparing, Finished }
     private enum class Reason { STARTUP, STREAM, ENGINE_RECOVERY, FOREIGN_CAPTURE_ENDED }
     private var request: Deferred<Boolean>? = null // Main dispatcher only.
     private var foreignWatcher: Job? = null
@@ -30,6 +31,8 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
             private set
         private val state = MutableStateFlow("等待服务启动")
         val status = state.asStateFlow()
+        private val preparationState = MutableStateFlow(Preparation.Idle)
+        val preparation = preparationState.asStateFlow()
 
         fun authorized(context: Context): Boolean {
             if (!HostRecoveryPolicy.supportsSavedProjectionGrant(Build.VERSION.SDK_INT)) return false
@@ -138,6 +141,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
 
     private suspend fun attempt(reason: Reason): Boolean {
         pending = true
+        preparationState.value = Preparation.Preparing
         try {
             if (!authorized(context) || !Settings.canDrawOverlays(context)) {
                 report("服务已运行，开机即连需要重新完成后台录屏授权")
@@ -187,6 +191,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         } finally {
             streamRequested = false
             pending = false
+            preparationState.value = Preparation.Finished
         }
     }
 
