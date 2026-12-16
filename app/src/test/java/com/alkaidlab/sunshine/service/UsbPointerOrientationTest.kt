@@ -165,7 +165,7 @@ class UsbPointerOrientationTest {
         val p=PogoPointer()
         contact(p,0,1);contact(p,1,2,300,400);p.frame(100,0)
         move(p,0,200,300);move(p,1,400,500)
-        assertEquals(PogoPointer.Frame(wheel=-1,hwheel=1),p.frame(130,0))
+        assertEquals(PogoPointer.Frame(wheel=1,hwheel=-1),p.frame(130,0))
         contact(p,1,-1);assertEquals(PogoPointer.Frame(),p.frame(140,0))
         move(p,0,300,400);assertEquals(PogoPointer.Frame(),p.frame(150,0))
         contact(p,0,-1);assertEquals(PogoPointer.Frame(),p.frame(160,0))
@@ -188,5 +188,28 @@ class UsbPointerOrientationTest {
         p.reset()
         assertEquals(PogoPointer.Frame(),p.frame(210,0))
         contact(p,0,3);assertEquals(PogoPointer.Frame(),p.frame(220,0))
+    }
+
+    @Test fun naturalScrollFollowsFingersOnEachAxisInAllFourRotations() {
+        // Raw Pogo deltas that correspond to visually right and down in each rotation.
+        val right = listOf(100 to 0, 0 to 100, -100 to 0, 0 to -100)
+        val down = listOf(0 to 100, -100 to 0, 0 to -100, 100 to 0)
+        for (rotation in 0..3) {
+            for ((raw, expected) in listOf(
+                right[rotation] to PogoPointer.Frame(hwheel=-1),
+                down[rotation] to PogoPointer.Frame(wheel=1),
+                (-right[rotation].first to -right[rotation].second) to PogoPointer.Frame(hwheel=1),
+                (-down[rotation].first to -down[rotation].second) to PogoPointer.Frame(wheel=-1)
+            )) {
+                val p=PogoPointer()
+                contact(p,0,1,300,300); contact(p,1,2,500,500)
+                p.frame(100,rotation)
+                move(p,0,300+raw.first,300+raw.second)
+                move(p,1,500+raw.first,500+raw.second)
+                assertEquals("rotation=$rotation raw=$raw",expected,p.frame(120,rotation))
+                contact(p,0,-1);contact(p,1,-1)
+                assertEquals(PogoPointer.Frame(),p.frame(140,rotation))
+            }
+        }
     }
 }
