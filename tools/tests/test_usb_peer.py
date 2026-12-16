@@ -1,6 +1,8 @@
 import importlib.util
 import pathlib
 import struct
+import socket
+import threading
 import unittest
 
 spec = importlib.util.spec_from_file_location(
@@ -10,6 +12,22 @@ spec.loader.exec_module(usb_peer)
 
 
 class UsbPeerProtocolTest(unittest.TestCase):
+    def test_plain_loopback_frame_has_no_token(self):
+        received = []
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(3)
+            def serve():
+                with server.accept()[0] as peer, peer.makefile("rb") as inp:
+                    received.append(inp.read(5))
+                    peer.sendall(struct.pack(">i", 2) + b"[]")
+            worker = threading.Thread(target=serve, daemon=True)
+            worker.start()
+            self.assertEqual(b"[]", usb_peer.exchange(server.getsockname()[1], 6))
+            worker.join(3)
+            self.assertEqual([struct.pack(">BI", 6, 0)], received)
+
     def test_identity(self):
         name = "/dev/bus/usb/002/109"
         self.assertEqual(usb_peer.identity(123, name),

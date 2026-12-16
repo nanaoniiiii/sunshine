@@ -44,8 +44,8 @@ internal fun UsbPeerControls() {
     if (session == null) {
         Text("本机 USB 会话尚未就绪")
     } else {
-        SelectionContainer { Text("本机端口：" + session.port + " ／配对令牌：" + session.token) }
-        Text("自动长期授权：离开页面或后台保持；关闭 USB 管理停止并清除令牌。")
+        Text("本机 USB 连接已启用（无需令牌）")
+        Text("关闭 USB 管理即停止连接。")
         Text("文本与剪贴板内容仍需明确共享或接受，不会后台读取。")
         OutlinedTextField(value = outboundText, onValueChange = { outboundText = it.take(UsbPeerSession.LIMIT) })
         Button(onClick = {
