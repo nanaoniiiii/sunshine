@@ -31,6 +31,8 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private var nextScan = 0L
     private var virtualReadyAt = 0L
     private var reportCount = 0L
+    private var recentReportAgeMs = 0L
+    private var peakReportAgeMs = 0L
     private var detail = "waiting"
     private data class Physical(val fd: Int, val vid: Int, val pid: Int, val kind: String,
         val pogo: PogoPointer = PogoPointer(), val held: MutableSet<Int> = mutableSetOf(),
@@ -66,7 +68,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
             if (wakeFd >= 0) ControllerNative.wake(wakeFd)
         }
     }
-    override fun status(): String = synchronized(lock) { "$detail; devices=${inputs.size}; reports=$reportCount; rotation=$rotation" }
+    override fun status(): String = synchronized(lock) { "$detail; devices=${inputs.size}; reports=$reportCount; inputAge=${recentReportAgeMs}ms; peakAge=${peakReportAgeMs}ms; rotation=$rotation" }
     private fun emit(dx: Int = 0, dy: Int = 0, wheel: Int = 0, hwheel: Int = 0, button: Int = 0, down: Boolean = false): Boolean {
         if (dx == 0 && dy == 0 && wheel == 0 && hwheel == 0 && button == 0) return true
         return virtualFd >= 0 && ControllerNative.writeUsbVirtualMouse(virtualFd, dx.coerceIn(-32767,32767), dy.coerceIn(-32767,32767),
@@ -114,13 +116,18 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     }
     private val poll = object : Runnable {
         override fun run() {
-            val fds = synchronized(lock) { if (!running) return; inputs.values.map { it.fd }.toIntArray() }
-            val flags = ControllerNative.awaitInput(fds,wakeFd,watchFd,100)
+            val waiting = synchronized(lock) {
+                if (!running) return
+                inputs.values.map { it.fd }.toIntArray() to
+                    (nextScan - SystemClock.uptimeMillis()).coerceIn(0, 1000).toInt()
+            }
+            val flags = ControllerNative.awaitInput(waiting.first,wakeFd,watchFd,waiting.second)
             synchronized(lock) {
                 if (!running) return
                 try {
                     val now=SystemClock.uptimeMillis()
-                    if (flags and 2 != 0 || now >= nextScan) { scan(now); nextScan=now+500 }
+                    // Native returns 2 on idle timeout, 3 only for wake/hotplug.
+                    // Do not re-enumerate every /dev/input node after each idle poll.
                     for ((path,d) in inputs.toList()) {
                         val data=ControllerNative.read(d.fd)
                         if (data.size>=3 && data[0]<0) { release(path); continue }
@@ -134,8 +141,13 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                     d.held.toList().forEach { sendButton(d,it,false) }
                                     d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
                                 } else if(code==0) {
+                                    // EVIOCSCLOCKID uses CLOCK_MONOTONIC; subtract modulo 32 bits.
+                                    val at = SystemClock.uptimeMillis()
+                                    val age = (at.toInt() - v).toLong().coerceAtLeast(0L)
+                                    recentReportAgeMs = age
+                                    peakReportAgeMs = maxOf(peakReportAgeMs, age)
                                     if(d.kind=="pogo") {
-                                        val frame=d.pogo.frame(now,rotation)
+                                        val frame=d.pogo.frame(at - age,rotation)
                                         check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
                                         if(frame.tap!=0 && inputs.values.none { frame.tap in it.held }) {
                                             check(emit(button=frame.tap,down=true)); check(emit(button=frame.tap,down=false))
@@ -145,6 +157,11 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                 }
                             }
                         }
+                    }
+                    // Drain ready input first; device discovery must not delay queued reports.
+                    if ((flags and 3) == 3 || now >= nextScan) {
+                        scan(now)
+                        nextScan = if (virtualFd >= 0 && inputs.isEmpty() && now < virtualReadyAt) virtualReadyAt else now + 1000
                     }
                 } catch (_: Throwable) {
                     // If virtual injection dies, *release* original devices before exiting.
@@ -159,7 +176,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
         handler.removeCallbacks(poll)
         inputs.keys.toList().forEach(::release)
         if(virtualFd>=0) {ControllerNative.destroyGamepad(virtualFd);virtualFd=-1}
-        detail="stopped";nextScan=0L
+        detail="stopped";nextScan=0L;recentReportAgeMs=0;peakReportAgeMs=0
     }
     override fun stop() = synchronized(lock) { stopLocked() }
     override fun destroy() {

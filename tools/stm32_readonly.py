@@ -4,14 +4,13 @@ is exclusively used for the duration of the check; DP/AP setup writes are necess
 for memory reads. Do not run concurrently with another debugger.
 """
 import argparse
-import getpass
 import hashlib
 import json
 import struct
 import time
 from pathlib import Path
 
-from usb_peer import exchange
+from usb_peer import exchange, LOCAL_PORT
 
 FLASH_START = 0x08000000
 IMAGE_LENGTH = 216
@@ -132,7 +131,7 @@ def inspect(request):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('port', type=int)
+    parser.add_argument('port', type=int, nargs='?', default=LOCAL_PORT)
     parser.add_argument('--candidate', type=Path, help='local 216-byte known image to compare')
     parser.add_argument('--sha256', help='known SHA-256 of the 216-byte candidate')
     args = parser.parse_args()
@@ -144,8 +143,7 @@ def main():
         reference = hashlib.sha256(data).hexdigest()
     if reference and (len(reference) != 64 or any(c not in '0123456789abcdef' for c in reference.lower())):
         parser.error('invalid SHA-256')
-    token = getpass.getpass('Sunshine pairing token: ')
-    result = inspect(lambda payload: exchange(args.port, token, 4, payload))
+    result = inspect(lambda payload: exchange(args.port, 4, payload))
     if reference:
         result['candidate_match'] = result['sha256'] == reference.lower()
     print(json.dumps(result, indent=2))

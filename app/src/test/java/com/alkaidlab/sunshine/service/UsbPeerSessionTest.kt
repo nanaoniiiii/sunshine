@@ -12,25 +12,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UsbPeerSessionTest {
-    @Test fun realLoopbackRequiresPairingAndTransfersUtf8Once() {
+    @Test fun realLoopbackRequiresNoTokenAndTransfersUtf8Once() {
         UsbPeerSession().use { session ->
-            assertEquals(-1, send(session.port, "0".repeat(32), 1, "ignored").first)
+            assertEquals(-1, send(session.port, 99, "ignored").first)
             assertNull(session.take())
             val text = "USB " + '\u4e2d' + '\u6587'
-            assertEquals(0, send(session.port, session.token, 1, text).first)
+            assertEquals(0, send(session.port, 1, text).first)
             assertEquals(UsbPeerSession.Transfer(UsbPeerSession.Kind.TEXT, text), session.take())
             assertNull(session.take())
             assertTrue(session.offerClipboard(text))
-            assertEquals(text, send(session.port, session.token, 3, "").second)
-            assertEquals(-1, send(session.port, session.token, 3, "").first)
-            assertEquals(-1, send(session.port, session.token, 4, "dap").first)
+            assertEquals(text, send(session.port, 3, "").second)
+            assertEquals(-1, send(session.port, 3, "").first)
+            assertEquals(-1, send(session.port, 4, "dap").first)
             session.allowDap { if (it.toString(Charsets.UTF_8) == "dap") "ok".toByteArray() else null }
-            assertEquals(2 to "ok", send(session.port, session.token, 4, "dap"))
+            assertEquals(2 to "ok", send(session.port, 4, "dap"))
             assertTrue(session.offerText(text))
-            assertEquals(text, send(session.port, session.token, 5, "").second)
-            assertEquals(-1, send(session.port, session.token, 5, "").first)
+            assertEquals(text, send(session.port, 5, "").second)
+            assertEquals(-1, send(session.port, 5, "").first)
             session.allowDap(null)
-            assertEquals(-1, send(session.port, session.token, 4, "dap").first)
+            assertEquals(-1, send(session.port, 4, "dap").first)
+        }
+    }
+
+    @Test fun fixedLoopbackPortCanReopen() {
+        val port = UsbPeerSession().use { it.port }
+        repeat(2) {
+            UsbPeerSession(listenPort = port).use { session ->
+                assertEquals(port, session.port)
+                assertEquals(0, send(port, 1, "local").first)
+            }
         }
     }
 
@@ -50,12 +60,12 @@ class UsbPeerSessionTest {
         session.use {
             clock.set(TimeUnit.DAYS.toNanos(2))
             assertTrue(it.isOpen())
-            assertEquals(-1, send(it.port, it.token, 1, byteArrayOf(0xc3.toByte(), 0x28)).first)
-            assertEquals(-1, send(it.port, it.token, 1, ByteArray(UsbPeerSession.LIMIT + 1)).first)
-            assertEquals(-1, send(it.port, "0".repeat(32), 1, "unauthorized").first)
+            assertEquals(-1, send(it.port, 1, byteArrayOf(0xc3.toByte(), 0x28)).first)
+            assertEquals(-1, send(it.port, 1, ByteArray(UsbPeerSession.LIMIT + 1)).first)
+            assertEquals(-1, send(it.port, 99, "invalid").first)
             assertNull(it.take())
-            assertEquals(0, send(it.port, it.token, 1, "still open").first)
-            assertEquals(-1, send(it.port, it.token, 2, "queue full").first)
+            assertEquals(0, send(it.port, 1, "still open").first)
+            assertEquals(-1, send(it.port, 2, "queue full").first)
             assertEquals("still open", it.take()?.text)
             assertTrue(it.offerClipboard("discard on close"))
         }
@@ -73,7 +83,7 @@ class UsbPeerSessionTest {
                 check(finish.await(2, TimeUnit.SECONDS))
                 "old".toByteArray()
             }
-            val pending = FutureTask { send(session.port, session.token, 4, "dap") }
+            val pending = FutureTask { send(session.port, 4, "dap") }
             Thread(pending).apply { isDaemon = true; start() }
             try {
                 assertTrue(entered.await(2, TimeUnit.SECONDS))
@@ -83,18 +93,18 @@ class UsbPeerSessionTest {
                 finish.countDown()
             }
             assertEquals(-1, pending.get(2, TimeUnit.SECONDS).first)
-            assertEquals(3 to "new", send(session.port, session.token, 4, "dap"))
+            assertEquals(3 to "new", send(session.port, 4, "dap"))
         }
     }
 
-    private fun send(port: Int, token: String, command: Int, text: String): Pair<Int, String> =
-        send(port, token, command, text.toByteArray(Charsets.UTF_8))
+    private fun send(port: Int, command: Int, text: String): Pair<Int, String> =
+        send(port, command, text.toByteArray(Charsets.UTF_8))
 
-    private fun send(port: Int, token: String, command: Int, bytes: ByteArray): Pair<Int, String> =
+    private fun send(port: Int, command: Int, bytes: ByteArray): Pair<Int, String> =
         Socket("127.0.0.1", port).use { socket ->
             socket.soTimeout = 2000
             DataOutputStream(socket.getOutputStream()).apply {
-                write(token.toByteArray(Charsets.US_ASCII)); writeByte(command); writeInt(bytes.size)
+                writeByte(command); writeInt(bytes.size)
                 if (bytes.size <= UsbPeerSession.LIMIT) write(bytes)
                 flush()
             }

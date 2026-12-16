@@ -51,8 +51,8 @@ internal fun UsbManagementSettings() {
             }
         }
         if (enabled) {
-            Text("支持的外设会自动授权，Android 不允许时才显示系统许可提示；对端只能在本机使用配对令牌访问。")
-            Text("DAPLink／通用 USB 可改变目标设备状态，仅向可信对端提供令牌。不会自动执行调试或烧录命令。")
+            Text("外设自动授权，桌面端无需配对令牌；Android 系统许可仍保留。")
+            Text("仅本机连接，本机其他应用也能访问，请仅在信任设备上启用。")
             Text(pointerStatus)
             UsbHostControls()
             UsbPeerControls()

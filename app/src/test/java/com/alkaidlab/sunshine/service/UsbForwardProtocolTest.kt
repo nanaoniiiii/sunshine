@@ -30,10 +30,9 @@ class UsbForwardProtocolTest {
                     if (!granted) false else { write(); true }
                 }
             })
-            assertNull(exchange(session, session.token, 8, identity))
+            assertNull(exchange(session, 8, identity))
             granted = true
-            assertNull(exchange(session, "0".repeat(32), 8, identity))
-            assertArrayEquals(descriptor, exchange(session, session.token, 8, identity))
+            assertArrayEquals(descriptor, exchange(session, 8, identity))
         }
     }
 
@@ -83,7 +82,7 @@ class UsbForwardProtocolTest {
         assertFalse(UsbForwardProtocol.deviceBlocked(0x303a, 0x1001, "USB JTAG/serial debug unit"))
     }
 
-    @Test fun loopbackListAndTransferRequireTokenAndEnabledForwarder() {
+    @Test fun loopbackListAndTransferRequireEnabledForwarder() {
         UsbPeerSession().use { session ->
             var transfers = 0
             val forwarder = object : UsbForwardPeer {
@@ -94,23 +93,22 @@ class UsbForwardProtocolTest {
                 }
             }
             val packet = request(0x81, 32)
-            assertNull(exchange(session, session.token, 6, byteArrayOf()))
+            assertNull(exchange(session, 6, byteArrayOf()))
             session.allowUsb(forwarder)
-            assertNull(exchange(session, "0".repeat(32), 7, packet))
-            assertArrayEquals("[]".toByteArray(), exchange(session, session.token, 6, byteArrayOf()))
-            assertNull(exchange(session, session.token, 7, request(0, 1)))
-            assertArrayEquals(byteArrayOf(0, 1, 7), exchange(session, session.token, 7, packet))
+            assertArrayEquals("[]".toByteArray(), exchange(session, 6, byteArrayOf()))
+            assertNull(exchange(session, 7, request(0, 1)))
+            assertArrayEquals(byteArrayOf(0, 1, 7), exchange(session, 7, packet))
             session.allowUsb(null)
-            assertNull(exchange(session, session.token, 7, packet))
+            assertNull(exchange(session, 7, packet))
             assertEquals(1, transfers)
         }
     }
 
-    private fun exchange(session: UsbPeerSession, token: String, command: Int, bytes: ByteArray): ByteArray? =
+    private fun exchange(session: UsbPeerSession, command: Int, bytes: ByteArray): ByteArray? =
         Socket("127.0.0.1", session.port).use { socket ->
             socket.soTimeout = 3000
             DataOutputStream(socket.getOutputStream()).apply {
-                write(token.toByteArray(Charsets.US_ASCII)); writeByte(command); writeInt(bytes.size); write(bytes); flush()
+                writeByte(command); writeInt(bytes.size); write(bytes); flush()
             }
             val input = DataInputStream(socket.getInputStream())
             val size = try { input.readInt() } catch (_: java.io.EOFException) { -1 }
