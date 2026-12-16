@@ -69,4 +69,124 @@ class UsbPointerOrientationTest {
         p.abs(57, -1)
         assertEquals(0, p.frame(130, 0).tap)
     }
+
+    private fun contact(p: PogoPointer, slot: Int, id: Int, x: Int = 100, y: Int = 200) {
+        p.abs(47, slot); p.abs(57,id)
+        if (id >= 0) { p.abs(53,x); p.abs(54,y) }
+    }
+    private fun move(p: PogoPointer, slot: Int, x: Int, y: Int) {
+        p.abs(47,slot); p.abs(53,x); p.abs(54,y)
+    }
+    private fun firstTap(p: PogoPointer, rotation: Int) {
+        contact(p,0,1)
+        assertEquals(PogoPointer.Frame(),p.frame(100,rotation))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(150,rotation))
+    }
+
+    @Test fun tapThenTapAndDragPressesBeforeMotionAndReleasesOnLiftInEveryRotation() {
+        for (rotation in 0..3) {
+            val p=PogoPointer()
+            firstTap(p,rotation)
+            contact(p,0,2)
+            assertEquals(PogoPointer.Frame(drag=1),p.frame(250,rotation))
+            move(p,0,170,230)
+            val (dx,dy)=UsbPointerOrientation.delta(70f,30f,rotation)
+            assertEquals(PogoPointer.Frame(dx=dx.toInt(),dy=dy.toInt()),p.frame(270,rotation))
+            contact(p,1,3,500,500)
+            move(p,0,180,240)
+            val (dx2,dy2)=UsbPointerOrientation.delta(10f,10f,rotation)
+            assertEquals(PogoPointer.Frame(dx=dx2.toInt(),dy=dy2.toInt()),p.frame(280,rotation))
+            contact(p,1,-1); contact(p,0,-1)
+            assertEquals(PogoPointer.Frame(drag=-1),p.frame(500,rotation))
+            assertEquals(PogoPointer.Frame(),p.frame(510,rotation))
+        }
+    }
+
+    @Test fun doubleClickWithoutMotionStillEmitsTwoClicksAndDoesNotArmThirdDrag() {
+        val p=PogoPointer()
+        firstTap(p,0)
+        contact(p,0,2)
+        assertEquals(PogoPointer.Frame(drag=1),p.frame(200,0))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(drag=-1),p.frame(250,0))
+        contact(p,0,3)
+        assertEquals(PogoPointer.Frame(),p.frame(280,0))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(320,0))
+    }
+
+    @Test fun expiredDoubleTapAndPhysicalButtonDoNotStartTapDrag() {
+        val p=PogoPointer()
+        firstTap(p,0)
+        contact(p,0,2)
+        assertEquals(PogoPointer.Frame(),p.frame(451,0))
+        contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(tap=272),p.frame(500,0))
+        p.button(273,true); contact(p,0,3)
+        assertEquals(PogoPointer.Frame(),p.frame(550,0))
+        move(p,0,130,220)
+        assertEquals(PogoPointer.Frame(dx=30,dy=20),p.frame(560,0))
+        p.button(273,false);contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(600,0))
+    }
+
+    @Test fun physicalClickTakesOverTapDragAndRotationCancelsSyntheticHold() {
+        val p=PogoPointer()
+        firstTap(p,0); contact(p,0,2)
+        assertEquals(1,p.frame(200,0).drag)
+        p.button(272,true); move(p,0,130,200)
+        assertEquals(PogoPointer.Frame(dx=30,drag=-1),p.frame(220,0))
+        p.button(272,false); contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(250,0))
+        val rotated=PogoPointer()
+        firstTap(rotated,0); contact(rotated,0,3)
+        assertEquals(1,rotated.frame(200,0).drag)
+        assertEquals(PogoPointer.Frame(drag=-1),rotated.frame(210,1))
+        contact(rotated,0,-1)
+        assertEquals(PogoPointer.Frame(),rotated.frame(250,1))
+    }
+
+    @Test fun twoAndThreeFingerTapsAndFourFingerRejection() {
+        for (fingers in 2..4) {
+            val p=PogoPointer()
+            for (slot in 0 until fingers) contact(p,slot,slot+1,100+slot*120,200)
+            p.frame(100,0)
+            for (slot in (fingers-1) downTo 0) {
+                contact(p,slot,-1)
+                val frame=p.frame(120L+(fingers-slot)*10,0)
+                if (slot==0) assertEquals(if(fingers==2) 273 else if(fingers==3) 274 else 0,frame.tap)
+                else assertEquals(PogoPointer.Frame(),frame)
+            }
+        }
+    }
+
+    @Test fun scrollBothAxesAndLiftOneFingerDoesNotJumpOrClick() {
+        val p=PogoPointer()
+        contact(p,0,1);contact(p,1,2,300,400);p.frame(100,0)
+        move(p,0,200,300);move(p,1,400,500)
+        assertEquals(PogoPointer.Frame(wheel=-1,hwheel=1),p.frame(130,0))
+        contact(p,1,-1);assertEquals(PogoPointer.Frame(),p.frame(140,0))
+        move(p,0,300,400);assertEquals(PogoPointer.Frame(),p.frame(150,0))
+        contact(p,0,-1);assertEquals(PogoPointer.Frame(),p.frame(160,0))
+    }
+
+    @Test fun opposingFingerMovementAndLongTouchNeverBecomeClicks() {
+        val p=PogoPointer()
+        contact(p,0,1);contact(p,1,2,400,200);p.frame(100,0)
+        move(p,0,30,200);move(p,1,470,200)
+        assertEquals(PogoPointer.Frame(),p.frame(130,0))
+        contact(p,0,-1);contact(p,1,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(150,0))
+        contact(p,0,3);p.frame(200,0);contact(p,0,-1)
+        assertEquals(PogoPointer.Frame(),p.frame(500,0))
+    }
+
+    @Test fun resetDropsPendingDoubleTapAndSyntheticHold() {
+        val p=PogoPointer()
+        firstTap(p,0);contact(p,0,2);assertEquals(1,p.frame(200,0).drag)
+        p.reset()
+        assertEquals(PogoPointer.Frame(),p.frame(210,0))
+        contact(p,0,3);assertEquals(PogoPointer.Frame(),p.frame(220,0))
+    }
 }
