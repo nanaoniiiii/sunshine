@@ -128,7 +128,10 @@ internal class PogoPointer {
         if (active.size == 1 && (maxFingers == 1 || physicalButton))
             return Frame(dx = dx.toInt(), dy = dy.toInt(), drag = drag)
         if (active.size == 2 && maxFingers == 2) {
-            wheel -= dy / 85f; hwheel += dx / 85f
+            // Natural touchpad scrolling: content follows the fingers. Android
+            // VSCROLL positive moves content down; HSCROLL negative moves it right.
+            // Transform to display coordinates first; actual mouse wheels are untouched.
+            wheel += dy / 85f; hwheel -= dx / 85f
             val w = wheel.toInt(); val h = hwheel.toInt()
             wheel -= w; hwheel -= h
             if (w != 0 || h != 0) distance = maxOf(distance, TAP_SLOP)
