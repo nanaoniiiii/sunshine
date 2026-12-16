@@ -1,6 +1,7 @@
 package com.alkaidlab.sunshine.usb
 
 import kotlin.math.hypot
+import kotlin.math.abs
 
 /** Pogo touchpad report coordinates are in the tablet's natural orientation. */
 internal object UsbPointerOrientation {
@@ -13,20 +14,21 @@ internal object UsbPointerOrientation {
 }
 
 /** A Linux Type-B multitouch report becomes a *relative* mouse without exposing raw touch coordinates. */
-internal class PogoPointer {
+internal class PogoPointer(private val trace: (String) -> Unit = {}) {
     // drag: +1 presses synthetic BTN_LEFT before any movement; -1 releases it.
     data class Frame(val dx: Int = 0, val dy: Int = 0, val wheel: Int = 0, val hwheel: Int = 0,
         val tap: Int = 0, val drag: Int = 0, val clickCount: Int = 1)
-    private data class Contact(val tracking: Int, var x: Int? = null, var y: Int? = null)
+    private data class Contact(val tracking: Int, var x: Int? = null, var y: Int? = null, var tool: Int = 0)
     private data class Position(val tracking: Int, val x: Float, val y: Float)
     private val contacts = linkedMapOf<Int, Contact>()
     private var slot = 0
     private var previous = emptyMap<Int, Position>()
     private var lastRotation = -1
     private var start: Long? = null
+    private var dragStartedAt: Long? = null
     private var lastTap: Long? = null
     private var distance = 0f
-    private var singleOrigin: Position? = null
+    private val origins = mutableMapOf<Int, Position>()
     private var maxFingers = 0
     private var physicalButton = false
     private val buttons = mutableSetOf<Int>()
@@ -37,13 +39,32 @@ internal class PogoPointer {
     private var pendingY = 0f
     private var wheel = 0f
     private var hwheel = 0f
+    private enum class MultiGesture { UNDECIDED, SCROLL, PINCH }
+    private var multi = MultiGesture.UNDECIDED
+    private var initialSpan: Float? = null
+    private var scrollX = 0f
+    private var scrollY = 0f
+
+    private fun clearScroll() {
+        multi = MultiGesture.UNDECIDED; initialSpan = null
+        scrollX = 0f; scrollY = 0f; wheel = 0f; hwheel = 0f
+    }
+
+    private fun span(points: Collection<Position>): Float {
+        val (a,b) = points.toList()
+        return hypot(a.x-b.x,a.y-b.y)
+    }
 
     fun abs(code: Int, value: Int) {
         when (code) {
-            47 -> slot = value.coerceIn(0, 9)
-            57 -> if (value < 0) contacts.remove(slot) else contacts[slot] = Contact(value)
+            47 -> slot = if (value in 0..31) value else -1
+            57 -> if (slot >= 0) {
+                if (value < 0) contacts.remove(slot)
+                else if (contacts[slot]?.tracking != value) contacts[slot] = Contact(value)
+            }
             53 -> contacts[slot]?.x = value
             54 -> contacts[slot]?.y = value
+            55 -> contacts[slot]?.tool = value // ABS_MT_TOOL_TYPE; MT_TOOL_PALM=2
         }
     }
 
@@ -54,6 +75,7 @@ internal class PogoPointer {
     fun flushTap(time: Long): Int {
         if (time < nextTapDeadline || lastTap == null) return 0
         lastTap = null
+        trace("single confirmed by timeout")
         return 272
     }
 
@@ -61,7 +83,8 @@ internal class PogoPointer {
         start?.let { it + TAP_MS + 1 } ?: Long.MAX_VALUE else Long.MAX_VALUE
     fun flushDrag(time: Long): Boolean {
         if (!dragCandidate || time < nextDragDeadline || physicalButton || buttons.isNotEmpty()) return false
-        dragCandidate = false; tapDrag = true
+        dragCandidate = false; tapDrag = true; dragStartedAt = time
+        trace("drag committed by hold")
         return true
     }
 
@@ -74,12 +97,13 @@ internal class PogoPointer {
     /** Caller must release its separately owned synthetic and physical buttons before reset. */
     fun reset() {
         contacts.clear(); previous = emptyMap(); slot = 0; lastRotation = -1
-        start = null; lastTap = null; distance = 0f; maxFingers = 0; singleOrigin = null
-        physicalButton = false; buttons.clear(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; wheel = 0f; hwheel = 0f
+        start = null; dragStartedAt = null; lastTap = null; distance = 0f; maxFingers = 0; origins.clear()
+        physicalButton = false; buttons.clear(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll()
     }
 
     fun frame(time: Long, rotation: Int): Frame {
         val active = contacts.mapNotNull { (slot, contact) ->
+            if (contact.tool == 2) return@mapNotNull null
             val x = contact.x ?: return@mapNotNull null
             val y = contact.y ?: return@mapNotNull null
             slot to Position(contact.tracking, x.toFloat(), y.toFloat())
@@ -87,10 +111,14 @@ internal class PogoPointer {
         val rotationChanged = lastRotation >= 0 && lastRotation != rotation
         lastRotation = rotation
         if (rotationChanged) {
-            lastTap = null; wheel = 0f; hwheel = 0f; dragCandidate = false; pendingX = 0f; pendingY = 0f
+            lastTap = null; clearScroll(); dragCandidate = false; pendingX = 0f; pendingY = 0f
             if (start != null) distance = TAP_SLOP
         }
         if (active.isEmpty()) {
+            // An incomplete report or a repeated slot record isn't a finger lift.
+            if (contacts.values.any { it.tool != 2 && (it.x == null || it.y == null) })
+                return Frame()
+            if (contacts.values.any { it.tool == 2 } && previous.isNotEmpty()) distance = TAP_SLOP
             val elapsed = start?.let { time - it }
             val tap = if (!tapDrag && elapsed != null && elapsed in 0..TAP_MS &&
                 distance < TAP_SLOP && !physicalButton && buttons.isEmpty() && !rotationChanged) {
@@ -101,15 +129,18 @@ internal class PogoPointer {
             val defer = tap == 272 && !secondTouch
             if (start != null) lastTap = if (defer) time else null
             val completedTap = if (defer) 0 else if (tap == 0 && secondTouch && dragCandidate && !tapDrag && !physicalButton && !rotationChanged) 272 else tap
-            previous = emptyMap(); start = null; distance = 0f; maxFingers = 0; singleOrigin = null
-            physicalButton = buttons.isNotEmpty(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; wheel = 0f; hwheel = 0f
+            if (elapsed != null) trace("lift fingers=$maxFingers durationMs=$elapsed excursion=${distance.toInt()} pending=$defer clicks=" +
+                (if (doubleClick) 2 else if (completedTap != 0) 1 else 0) + " releaseDrag=$tapDrag")
+            previous = emptyMap(); start = null; dragStartedAt = null; distance = 0f; maxFingers = 0; origins.clear()
+            physicalButton = buttons.isNotEmpty(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; clearScroll()
             return Frame(tap = completedTap, drag = release, clickCount = if (doubleClick) 2 else 1)
         }
 
         var drag = 0
         var priorTap = 0
         if (start == null) {
-            start = time; distance = 0f; maxFingers = 0; singleOrigin = active.values.singleOrNull()
+            trace("touch begin fingers=${active.size} interTapMs=${lastTap?.let { time-it } ?: -1}")
+            start = time; distance = 0f; maxFingers = 0; origins.clear()
             if (active.size == 1 && !physicalButton && buttons.isEmpty() && !rotationChanged &&
                 lastTap?.let { time - it in 0..DOUBLE_TAP_MS } == true) {
                 secondTouch = true
@@ -123,6 +154,12 @@ internal class PogoPointer {
         // Two fingers rarely touch in the very same report. Discard any initial
         // pointer delta before the gesture is committed; don't start tap drag
         // just because a previous single tap happened shortly before scrolling.
+        // Like the Android gesture interpreter, let a near-simultaneous second
+        // finger win over a just-started drag; established drags keep ownership.
+        if (active.size > 1 && tapDrag && dragStartedAt?.let { time-it < CHORD_MS } == true && distance < TAP_SLOP && !physicalButton) {
+            tapDrag = false; dragStartedAt = null; drag = -1
+            trace("early drag converted to multi-finger")
+        }
         if (maxFingers > 1 && !tapDrag) {
             if (secondTouch && dragCandidate) priorTap = 272
             secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f
@@ -144,29 +181,28 @@ internal class PogoPointer {
             (position.x - old.x) to (position.y - old.y)
         }
         val fastest = movement.maxByOrNull { (x, y) -> hypot(x, y) }
-        // A light single tap may contain many small, noisy reports (and some
-        // firmware refreshes the tracking ID). Preserve tap-to-click by measuring
-        // maximum displacement, not accumulated sensor jitter or identity changes.
-        if (maxFingers == 1) {
-            val origin = singleOrigin ?: active.values.first().also { singleOrigin = it }
-            val position = active.values.first()
-            distance = maxOf(distance, hypot(position.x - origin.x, position.y - origin.y))
-        } else {
-            // Pinches and opposite multi-contact movement must not become a click.
-            if (fastest != null) distance += hypot(fastest.first, fastest.second)
-            if (active.keys == before.keys && before.isNotEmpty() && movement.size != active.size)
-                distance = TAP_SLOP
+        // Measure each contact's maximum excursion in physical coordinates.
+        // Sensor jitter shouldn't accumulate into a false movement; pinches
+        // and opposite-moving fingers cannot masquerade as a stationary tap.
+        active.forEach { (id,position) ->
+            val origin = origins.getOrPut(id) { position }
+            distance = maxOf(distance, hypot(position.x-origin.x, position.y-origin.y))
         }
 
         if (buttons.isNotEmpty() || tapDrag) {
             // A pressing thumb or an extra finger cannot change an established drag into scrolling.
-            wheel = 0f; hwheel = 0f
+            clearScroll()
             val (x, y) = fastest ?: return Frame(tap = priorTap, drag = drag)
             val (dx, dy) = UsbPointerOrientation.delta(x, y, rotation)
             return Frame(dx = dx.toInt(), dy = dy.toInt(), tap = priorTap, drag = drag)
         }
         if (active.keys != before.keys || movement.size != active.size) {
-            wheel = 0f; hwheel = 0f
+            if (active.size == 2 && maxFingers == 2) {
+                // Rebase coordinates on finger-count or slot change; keep a
+                // previously committed pinch/scroll classification.
+                initialSpan = span(active.values)
+                scrollX = 0f; scrollY = 0f; wheel = 0f; hwheel = 0f
+            } else if (active.size < 2) { scrollX = 0f; scrollY = 0f; wheel = 0f; hwheel = 0f }
             return Frame(tap = priorTap, drag = drag)
         }
         val rawX = movement.map { it.first }.average().toFloat()
@@ -176,22 +212,48 @@ internal class PogoPointer {
         // movement crosses the slop immediately; no delay on ongoing motion.
         if (active.size == 1 && maxFingers == 1) {
             pendingX += rawX; pendingY += rawY
-            if (!physicalButton && time - (start ?: time) < CHORD_MS && distance < TAP_SLOP)
+            val elapsed = time - (start ?: time)
+            if (dragCandidate) {
+                // A light second tap must remain a double click on release;
+                // small deliberate movement commits as drag after only 12 ms.
+                if ((elapsed < DRAG_CHORD_MS && distance < TAP_SLOP) || distance < DRAG_SLOP)
+                    return Frame(tap = priorTap, drag = drag)
+                dragCandidate = false; tapDrag = true; dragStartedAt = time; drag = 1
+                trace("drag committed by movement elapsedMs=$elapsed excursion=${distance.toInt()}")
+            } else if (!physicalButton && elapsed < CHORD_MS && distance < TAP_SLOP) {
                 return Frame(tap = priorTap, drag = drag)
-            if (dragCandidate && (pendingX != 0f || pendingY != 0f)) {
-                dragCandidate = false; tapDrag = true; drag = 1
             }
             val (dx, dy) = UsbPointerOrientation.delta(pendingX, pendingY, rotation)
             pendingX = 0f; pendingY = 0f
             return Frame(dx = dx.toInt(), dy = dy.toInt(), tap = priorTap, drag = drag)
         }
         // Once a multi-contact gesture begins, lifting one finger must not turn it into pointer movement.
-        val (dx, dy) = UsbPointerOrientation.delta(rawX, rawY, rotation)
         if (active.size == 2 && maxFingers == 2) {
+            scrollX += rawX; scrollY += rawY
+            if (initialSpan == null) initialSpan = span(before.values)
+            if (multi == MultiGesture.UNDECIDED) {
+                val centroid = hypot(scrollX,scrollY)
+                val spread = abs(span(active.values) - (initialSpan ?: span(active.values)))
+                // Based on the native gesture stack's separation of pan and
+                // pinch. Use physical Pogo resolution (15 units/mm): 2 mm
+                // threshold, and require the dominant motion to be coherent.
+                if (spread >= MULTI_SLOP && spread > centroid * 1.5f) {
+                    multi = MultiGesture.PINCH; distance = maxOf(distance,TAP_SLOP)
+                    trace("pinch committed")
+                } else if (centroid >= SCROLL_START_SLOP && spread <= centroid * 1.5f) {
+                    multi = MultiGesture.SCROLL; distance = maxOf(distance,TAP_SLOP)
+                    trace("scroll committed")
+                } else return Frame(tap = priorTap, drag = drag)
+            }
+            // A relative mouse has no native pinch event. Never convert it to
+            // wheel or a spurious click; leave explicit zoom to the application.
+            if (multi == MultiGesture.PINCH) return Frame(tap = priorTap, drag = drag)
+            val (dx,dy) = UsbPointerOrientation.delta(scrollX,scrollY,rotation)
+            scrollX = 0f; scrollY = 0f
             // Natural touchpad scrolling: content follows the fingers. Android
             // VSCROLL positive moves content down; HSCROLL negative moves it right.
             // Transform to display coordinates first; actual mouse wheels are untouched.
-            wheel += dy / 85f; hwheel -= dx / 85f
+            wheel += dy / SCROLL_STEP; hwheel -= dx / SCROLL_STEP
             val w = wheel.toInt(); val h = hwheel.toInt()
             wheel -= w; hwheel -= h
             if (w != 0 || h != 0) distance = maxOf(distance, TAP_SLOP)
@@ -201,10 +263,15 @@ internal class PogoPointer {
     }
 
     companion object {
-        private const val CHORD_MS = 45L
+        private const val CHORD_MS = 24L
+        private const val DRAG_CHORD_MS = 12L
+        private const val DRAG_SLOP = 12f
         private const val TAP_MS = 260L
         private const val DOUBLE_TAP_MS = 250L
         private const val TAP_SLOP = 45f
+        private const val MULTI_SLOP = 30f
+        private const val SCROLL_START_SLOP = 10f
+        private const val SCROLL_STEP = 45f
     }
 }
 
