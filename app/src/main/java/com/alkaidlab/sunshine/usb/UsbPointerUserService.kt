@@ -36,7 +36,10 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private var detail = "waiting"
     private data class Physical(val fd: Int, val vid: Int, val pid: Int, val kind: String,
         val pogo: PogoPointer = PogoPointer(), val held: MutableSet<Int> = mutableSetOf(),
-        var x: Int = 0, var y: Int = 0, var wheel: Int = 0, var hwheel: Int = 0)
+        var x: Int = 0, var y: Int = 0, var wheel: Int = 0, var hwheel: Int = 0,
+        var gestureLeft: Boolean = false, var dropped: Boolean = false) {
+        fun holds(code: Int) = code in held || (code == 272 && gestureLeft)
+    }
     private val inputs = linkedMapOf<String, Physical>()
 
     init {
@@ -76,7 +79,9 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     }
     private fun release(path: String) {
         val input = inputs.remove(path) ?: return
-        input.held.forEach { code -> if (inputs.values.none { code in it.held }) emit(button=code, down=false) }
+        (input.held + if (input.gestureLeft) setOf(272) else emptySet()).forEach { code ->
+            if (inputs.values.none { it.holds(code) }) emit(button=code, down=false)
+        }
         try { ControllerNative.grab(input.fd, false) } finally { ControllerNative.close(input.fd) }
     }
     private fun scan(now: Long) {
@@ -110,9 +115,16 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private fun sendButton(d: Physical, code: Int, down: Boolean) {
         if (code !in 272..278) return
         if (d.kind == "pogo") d.pogo.button(code, down)
-        if (down) {
-            if (d.held.add(code) && inputs.values.none { it !== d && code in it.held }) check(emit(button=code,down=true))
-        } else if (d.held.remove(code) && inputs.values.none { code in it.held }) check(emit(button=code,down=false))
+        val before = inputs.values.any { it.holds(code) }
+        if (down) d.held.add(code) else d.held.remove(code)
+        val after = inputs.values.any { it.holds(code) }
+        if (before != after) check(emit(button=code,down=after))
+    }
+    private fun gestureLeft(d: Physical, down: Boolean) {
+        val before = inputs.values.any { it.holds(272) }
+        d.gestureLeft = down
+        val after = inputs.values.any { it.holds(272) }
+        if (before != after) check(emit(button=272,down=after))
     }
     private val poll = object : Runnable {
         override fun run() {
@@ -133,13 +145,19 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                         if (data.size>=3 && data[0]<0) { release(path); continue }
                         for (i in 0 until data.size-2 step 3) {
                             val type=data[i];val code=data[i+1];val v=data[i+2]
+                            // Discard the rest of a lost report; incomplete contacts are unsafe.
+                            if (d.dropped) {
+                                if (type == 0 && code == 0) d.dropped = false
+                                continue
+                            }
                             when(type) {
                                 1 -> if(v==0||v==1) sendButton(d,code,v==1)
                                 2 -> when(code) {0->d.x+=v;1->d.y+=v;6->d.hwheel+=v;8->d.wheel+=v}
                                 3 -> if(d.kind=="pogo") d.pogo.abs(code,v)
                                 0 -> if(code==3) { // SYN_DROPPED: cancel held state and await a new report.
+                                    gestureLeft(d,false)
                                     d.held.toList().forEach { sendButton(d,it,false) }
-                                    d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
+                                    d.dropped=true; d.pogo.reset();d.x=0;d.y=0;d.wheel=0;d.hwheel=0
                                 } else if(code==0) {
                                     // EVIOCSCLOCKID uses CLOCK_MONOTONIC; subtract modulo 32 bits.
                                     val at = SystemClock.uptimeMillis()
@@ -148,8 +166,12 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
                                     peakReportAgeMs = maxOf(peakReportAgeMs, age)
                                     if(d.kind=="pogo") {
                                         val frame=d.pogo.frame(at - age,rotation)
+                                        // Press before movement, release after movement. Physical and
+                                        // synthesized buttons are independently owned across all devices.
+                                        if(frame.drag > 0) gestureLeft(d,true)
                                         check(emit(frame.dx,frame.dy,frame.wheel,frame.hwheel))
-                                        if(frame.tap!=0 && inputs.values.none { frame.tap in it.held }) {
+                                        if(frame.drag < 0) gestureLeft(d,false)
+                                        if(frame.tap!=0 && inputs.values.none { it.holds(frame.tap) }) {
                                             check(emit(button=frame.tap,down=true)); check(emit(button=frame.tap,down=false))
                                         }
                                     } else check(emit(d.x,d.y,d.wheel,d.hwheel))
