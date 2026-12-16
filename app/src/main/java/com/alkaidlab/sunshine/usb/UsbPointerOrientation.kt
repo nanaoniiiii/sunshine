@@ -26,10 +26,15 @@ internal class PogoPointer {
     private var start: Long? = null
     private var lastTap: Long? = null
     private var distance = 0f
+    private var singleOrigin: Position? = null
     private var maxFingers = 0
     private var physicalButton = false
     private val buttons = mutableSetOf<Int>()
     private var tapDrag = false
+    private var secondTouch = false
+    private var dragCandidate = false
+    private var pendingX = 0f
+    private var pendingY = 0f
     private var wheel = 0f
     private var hwheel = 0f
 
@@ -51,8 +56,8 @@ internal class PogoPointer {
     /** Caller must release its separately owned synthetic and physical buttons before reset. */
     fun reset() {
         contacts.clear(); previous = emptyMap(); slot = 0; lastRotation = -1
-        start = null; lastTap = null; distance = 0f; maxFingers = 0
-        physicalButton = false; buttons.clear(); tapDrag = false; wheel = 0f; hwheel = 0f
+        start = null; lastTap = null; distance = 0f; maxFingers = 0; singleOrigin = null
+        physicalButton = false; buttons.clear(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; wheel = 0f; hwheel = 0f
     }
 
     fun frame(time: Long, rotation: Int): Frame {
@@ -64,7 +69,7 @@ internal class PogoPointer {
         val rotationChanged = lastRotation >= 0 && lastRotation != rotation
         lastRotation = rotation
         if (rotationChanged) {
-            lastTap = null; wheel = 0f; hwheel = 0f
+            lastTap = null; wheel = 0f; hwheel = 0f; dragCandidate = false; pendingX = 0f; pendingY = 0f
             if (start != null) distance = TAP_SLOP
         }
         if (active.isEmpty()) {
@@ -74,24 +79,30 @@ internal class PogoPointer {
                 when (maxFingers) { 1 -> 272; 2 -> 273; 3 -> 274; else -> 0 }
             } else 0
             val release = if (tapDrag) -1 else 0
-            if (start != null) lastTap = if (tap == 272) time else null
-            previous = emptyMap(); start = null; distance = 0f; maxFingers = 0
-            physicalButton = buttons.isNotEmpty(); tapDrag = false; wheel = 0f; hwheel = 0f
+            if (start != null) lastTap = if (tap == 272 && !secondTouch) time else null
+            previous = emptyMap(); start = null; distance = 0f; maxFingers = 0; singleOrigin = null
+            physicalButton = buttons.isNotEmpty(); tapDrag = false; secondTouch = false; dragCandidate = false; pendingX = 0f; pendingY = 0f; wheel = 0f; hwheel = 0f
             return Frame(tap = tap, drag = release)
         }
 
         var drag = 0
         if (start == null) {
-            start = time; distance = 0f; maxFingers = 0
+            start = time; distance = 0f; maxFingers = 0; singleOrigin = active.values.singleOrNull()
             if (active.size == 1 && !physicalButton && buttons.isEmpty() && !rotationChanged &&
                 lastTap?.let { time - it in 0..DOUBLE_TAP_MS } == true) {
-                tapDrag = true
-                drag = 1
+                secondTouch = true
+                dragCandidate = true
             }
             lastTap = null // Only the immediately preceding single tap can start a drag.
         }
         maxFingers = maxOf(maxFingers, active.size)
-        if (buttons.isNotEmpty()) physicalButton = true
+        // Two fingers rarely touch in the very same report. Discard any initial
+        // pointer delta before the gesture is committed; don't start tap drag
+        // just because a previous single tap happened shortly before scrolling.
+        if (maxFingers > 1 && !tapDrag) {
+            dragCandidate = false; pendingX = 0f; pendingY = 0f
+        }
+        if (buttons.isNotEmpty()) { physicalButton = true; dragCandidate = false; pendingX = 0f; pendingY = 0f }
         val before = previous
         previous = active
         if (rotationChanged) {
@@ -99,16 +110,28 @@ internal class PogoPointer {
             return Frame(drag = drag)
         }
         // A physical click takes ownership from a tap drag without releasing the physical hold.
-        if (tapDrag && physicalButton) { tapDrag = false; drag = -1 }
+        if (physicalButton) {
+            dragCandidate = false
+            if (tapDrag) { tapDrag = false; drag = -1 }
+        }
         val movement = active.mapNotNull { (slot, position) ->
             val old = before[slot]?.takeIf { it.tracking == position.tracking } ?: return@mapNotNull null
             (position.x - old.x) to (position.y - old.y)
         }
         val fastest = movement.maxByOrNull { (x, y) -> hypot(x, y) }
-        // Measure each contact, not the centroid; pinches and opposite motion must not become a tap.
-        if (fastest != null) distance += hypot(fastest.first, fastest.second)
-        if (active.keys == before.keys && before.isNotEmpty() && movement.size != active.size)
-            distance = TAP_SLOP // tracking ID replacement without a lift: never synthesize a click.
+        // A light single tap may contain many small, noisy reports (and some
+        // firmware refreshes the tracking ID). Preserve tap-to-click by measuring
+        // maximum displacement, not accumulated sensor jitter or identity changes.
+        if (maxFingers == 1) {
+            val origin = singleOrigin ?: active.values.first().also { singleOrigin = it }
+            val position = active.values.first()
+            distance = maxOf(distance, hypot(position.x - origin.x, position.y - origin.y))
+        } else {
+            // Pinches and opposite multi-contact movement must not become a click.
+            if (fastest != null) distance += hypot(fastest.first, fastest.second)
+            if (active.keys == before.keys && before.isNotEmpty() && movement.size != active.size)
+                distance = TAP_SLOP
+        }
 
         if (buttons.isNotEmpty() || tapDrag) {
             // A pressing thumb or an extra finger cannot change an established drag into scrolling.
@@ -123,10 +146,22 @@ internal class PogoPointer {
         }
         val rawX = movement.map { it.first }.average().toFloat()
         val rawY = movement.map { it.second }.average().toFloat()
-        val (dx, dy) = UsbPointerOrientation.delta(rawX, rawY, rotation)
-        // Once a multi-contact gesture begins, lifting one finger must not turn it into pointer movement.
-        if (active.size == 1 && (maxFingers == 1 || physicalButton))
+        // One short grace interval at gesture start distinguishes sequentially
+        // landed fingers from actual one-finger movement. Fast deliberate
+        // movement crosses the slop immediately; no delay on ongoing motion.
+        if (active.size == 1 && maxFingers == 1) {
+            pendingX += rawX; pendingY += rawY
+            if (!physicalButton && time - (start ?: time) < CHORD_MS && distance < TAP_SLOP)
+                return Frame(drag = drag)
+            if (dragCandidate && (pendingX != 0f || pendingY != 0f)) {
+                dragCandidate = false; tapDrag = true; drag = 1
+            }
+            val (dx, dy) = UsbPointerOrientation.delta(pendingX, pendingY, rotation)
+            pendingX = 0f; pendingY = 0f
             return Frame(dx = dx.toInt(), dy = dy.toInt(), drag = drag)
+        }
+        // Once a multi-contact gesture begins, lifting one finger must not turn it into pointer movement.
+        val (dx, dy) = UsbPointerOrientation.delta(rawX, rawY, rotation)
         if (active.size == 2 && maxFingers == 2) {
             // Natural touchpad scrolling: content follows the fingers. Android
             // VSCROLL positive moves content down; HSCROLL negative moves it right.
@@ -141,8 +176,20 @@ internal class PogoPointer {
     }
 
     companion object {
+        private const val CHORD_MS = 45L
         private const val TAP_MS = 260L
         private const val DOUBLE_TAP_MS = 300L
         private const val TAP_SLOP = 45f
     }
+}
+
+
+/** Synthetic mouse clicks need a real down/up interval, without blocking input polling. */
+internal class PointerClickPulse {
+    private val pending = mutableMapOf<Int, Long>()
+    val buttons: Set<Int> get() = pending.keys
+    val nextDeadline: Long get() = pending.values.minOrNull() ?: Long.MAX_VALUE
+    fun press(code: Int, now: Long) { pending[code] = now + TouchTiming.CLICK_MS }
+    fun release(code: Int) = pending.remove(code) != null
+    fun due(now: Long): List<Int> = pending.filterValues { it <= now }.keys.toList()
 }
