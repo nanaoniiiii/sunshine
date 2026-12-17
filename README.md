@@ -11,7 +11,7 @@
 
 作者：[七鬼 · nanaoniiiii](https://github.com/nanaoniiiii)。
 
-**[v2026.12.17.1（音频、开机即连与 USB 管理）](https://github.com/nanaoniiiii/sunshine/releases/tag/v2026.12.17.1)**：修复 Android 宿主静音后串流音频、开机即连及后台恢复；实验菜单默认隐藏，连续点击版本号七次并输入六个 0 解锁；实验功能默认关闭，开启 USB 管理后支持本机设备授权、触控板和键鼠全局适配、DAPLink/串口、剪贴板与中英文输入。修复触控板方向、点击拖动及多指手势，并优化启动页录屏状态展示。[USB 管理使用说明](docs/usb-management.md) · [官网下载](https://nanaoni.tech)
+**[v2026.12.18.1（独立桌面、手柄锁定与英文界面）](https://github.com/nanaoniiiii/sunshine/releases/tag/v2026.12.18.1)**：独立 Sunshine 桌面使用 Moonlight 请求的分辨率，默认模式退出桌面后恢复主屏比例；修复小米虚拟屏首开、退出恢复和全屏调整。新增默认关闭的手柄／遥控器虚拟屏锁定，以及跟随系统、简体中文和英语选项。[USB 管理使用说明](docs/usb-management.md) · [官网下载](https://nanaoni.tech)
 
 **[v2026.11.11.1：显示恢复与触控缓冲优化](https://github.com/nanaoniiiii/sunshine/releases/tag/v2026.11.11.1)**：显示恢复逐项执行，避免一项失败跳过旋转恢复或采集窗口同步；触控移动复用指针缓冲，减少 Java 对象分配。249 项非音频单元测试通过，S20+ 完成升级、模式保存和 Android 事件构造检查。音频改动单独保存在待验证分支，未包含在此版本。详细结果与未完成的实机项目见[验收记录](docs/validation/display-input-optimization-2026-11-11.md)。
 
