@@ -129,7 +129,9 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
         item { SectionCard(tr("串流状态", "Stream status"), Icons.Default.ShowChart, action = {
             StreamDisplayModeToggle(streamDisplayMode, !fullscreenBusy && !virtualScreen.busy, viewModel::setStreamDisplayMode)
         }) {
-            Text(if (streamDisplayMode == StreamDisplayMode.DEFAULT) tr("默认 · 使用主机当前分辨率", "Default · Use the host's current resolution")
+            Text(if (virtualScreen.active && virtualScreen.sunshineDesktop)
+                    tr("Sunshine 桌面 · 始终跟随 Moonlight 请求；此开关仅影响主屏模式", "Sunshine desktop always uses the Moonlight request. This toggle affects the main screen.")
+                else if (streamDisplayMode == StreamDisplayMode.DEFAULT) tr("默认 · 使用主机当前分辨率", "Default · Use the host's current resolution")
                 else tr("全屏 · 跟随 Moonlight 请求的尺寸和比例", "Fullscreen · Match the size and aspect ratio Moonlight requests"),
                 color = TextSecondary, style = MaterialTheme.typography.bodySmall)
             if (sessions.isEmpty()) {

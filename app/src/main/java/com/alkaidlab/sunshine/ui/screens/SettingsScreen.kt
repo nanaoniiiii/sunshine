@@ -127,7 +127,7 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                 } }
                 item { SectionCard(tr("画面与流畅度", "Display and frame rate"), Icons.Default.SlowMotionVideo) {
                     number(tr("帧率上限", "Frame rate limit"), "FPS · 15–240", "max_stream_fps")
-                    Text(tr("分辨率与画面比例在首页“串流状态”右侧选择：默认跟随主机当前尺寸；全屏按 Moonlight 请求调整。选择会长期保存，串流中也可切换。", "Choose Default or Fullscreen on the Home screen under Streaming status. Default follows the host display; Fullscreen follows the Moonlight request. This setting is saved and can be changed during a stream."),
+                    Text(tr("主屏分辨率与比例在首页“串流状态”右侧选择：默认跟随手机，全屏跟随 Moonlight。独立 Sunshine 桌面始终跟随 Moonlight 请求。", "Choose Default or Fullscreen under Streaming status for the main display. The independent Sunshine desktop always uses the Moonlight request."),
                         style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     SettingSwitch(tr("静态画面持续补帧", "Repeat frames on static content"), tr("关闭可减少静止画面的送帧；遇到停顿时请开启", "Turn off to send fewer frames for static content. Turn on if playback stutters."), current.checked("repeat_frames"), true) { edit("repeat_frames", it.toString()) }
                 } }

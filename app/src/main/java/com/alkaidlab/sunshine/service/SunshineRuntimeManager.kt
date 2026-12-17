@@ -551,7 +551,8 @@ class SunshineRuntimeManager private constructor() {
     suspend fun createVirtualScreen(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
         if (_virtualScreenState.value.busy || fullscreenBusy.value) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         if (_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, tr("虚拟屏已创建", "Virtual display is already active"))
-        val session = activeSessions.firstOrNull() ?: return@withContext FullscreenDisplay.Result(false, tr("先连接 Moonlight，再创建虚拟屏", "Connect Moonlight before creating a virtual display"))
+        val session = activeSessions.firstOrNull { it.videoThreadId == fullscreenOwner } ?: activeSessions.firstOrNull()
+            ?: return@withContext FullscreenDisplay.Result(false, tr("先连接 Moonlight，再创建虚拟屏", "Connect Moonlight before creating a virtual display"))
         val ctx = context ?: return@withContext FullscreenDisplay.Result(false, tr("服务未启动", "Service has not started"))
         if (mediaProjection == null || !frameDispatcher.isRunning) return@withContext FullscreenDisplay.Result(false, tr("先允许屏幕录制并建立串流连接", "Allow screen capture and start a stream first"))
         val props = java.io.File(ctx.filesDir, "sunshine.conf").readLines().mapNotNull { line ->
@@ -561,13 +562,19 @@ class SunshineRuntimeManager private constructor() {
         val mode = if (props["virtual_screen_mode"] == "desktop") "desktop" else "screen_off"
         val density = props["virtual_screen_density"]?.toIntOrNull()?.coerceIn(120, 640) ?: 240
         val native = engineClient?.videoSessions()?.firstOrNull { it.threadId == session.videoThreadId }
-        val requested = FullscreenDisplay.Size(native?.requestedWidth?.takeIf { it > 0 } ?: session.width,
-            native?.requestedHeight?.takeIf { it > 0 } ?: session.height)
-        val size = if (_streamDisplayMode.value == StreamDisplayMode.DEFAULT) primaryDefaultSize() else requested
+        val systemDesktop = props["virtual_screen_desktop"] == "system"
+        val sunshineDesktop = mode == "desktop" && !systemDesktop
+        val displayMode = _streamDisplayMode.value
+        val nativeRequest = SunshineDesktopResolution.clientSize(native?.requestedWidth, native?.requestedHeight)
+        // The runtime session dimensions are the output encoder size, which may
+        // already have been replaced by the primary display's portrait size.
+        if (sunshineDesktop && nativeRequest == null)
+            return@withContext FullscreenDisplay.Result(false, tr("暂未读取到 Moonlight 请求的分辨率，请稍后重试", "The Moonlight request resolution is not ready. Try again shortly."))
+        val size = if (SunshineDesktopResolution.followsClient(sunshineDesktop, displayMode))
+            nativeRequest ?: FullscreenDisplay.Size(session.width, session.height) else primaryDefaultSize()
         val width = size.width
         val height = size.height
         val refreshRate = minOf(native?.requestedFps?.takeIf { it > 0 } ?: session.fps, streamingSettings.value.maxFps).coerceIn(15, 240)
-        val systemDesktop = props["virtual_screen_desktop"] == "system"
         val samsungDex = systemDesktop && Build.MANUFACTURER.equals("samsung", true)
         val highRefresh = props["experimental_desktop_high_refresh"] == "true"
         var detachedPhysicalCapture: VirtualDisplay? = null
@@ -640,7 +647,7 @@ class SunshineRuntimeManager private constructor() {
                 refreshRateRequestSupported = snapshot.optBoolean("refresh_rate_request_supported"),
                 dexRequested = samsungDex, dexActive = snapshot.optBoolean("dex_active"), detail = snapshot.optString("detail"),
                 systemDexMirror = snapshot.optBoolean("system_dex_mirror"), desktopControls = false,
-                retainedDisplayId = snapshot.optInt("retained_display_id", -1))
+                retainedDisplayId = snapshot.optInt("retained_display_id", -1), sunshineDesktop = sunshineDesktop)
             frameDispatcher.setVirtualSource(true, snapshot.optDouble("actual_refresh_rate", 60.0).toFloat())
             frameDispatcher.sourceRotation = 0
             engineClient?.configureCanvas(captureWidth, captureHeight, false, false)
@@ -701,7 +708,16 @@ class SunshineRuntimeManager private constructor() {
         try {
             withContext(Dispatchers.IO) { virtualScreenClient?.close() }
             _virtualScreenState.value = VirtualScreenState(busy = true)
-            if (previous.mode == "desktop") restorePhysicalCapture()
+            if (previous.mode == "desktop") {
+                // Closing Sunshine or OEM DeX must restore the primary output,
+                // not reuse the just-closed desktop's negotiated canvas.
+                if (_streamDisplayMode.value == StreamDisplayMode.DEFAULT) {
+                    check(withContext(Dispatchers.IO) { restoreFullscreenDisplay() }) {
+                        tr("未能恢复手机原分辨率", "Could not restore the phone's original resolution")
+                    }
+                }
+                restorePhysicalCapture()
+            }
             SunshineLogManager.log("VIRTUAL_SCREEN", "Released display mode; physical capture restored")
             FullscreenDisplay.Result(true, tr("已退出虚拟屏并恢复主屏", "Closed the virtual display and restored the main screen"))
         } catch (e: Exception) {
@@ -746,20 +762,28 @@ class SunshineRuntimeManager private constructor() {
             // Detach the secondary producer before reconnecting physical capture.
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
                 launcher = tr("手机主屏（保留虚拟屏）", "Phone screen (virtual display kept)"))
-            val fit = withContext(Dispatchers.IO) {
-                val backend = fullscreenBackend(rememberOriginal = true)
-                physicalBefore = backend.snapshot()
-                FullscreenDisplay.apply(FullscreenDisplay.Size(previous.width, previous.height), backend) {
-                    activeSessions.isNotEmpty()
+            val fullscreen = _streamDisplayMode.value == StreamDisplayMode.FULLSCREEN
+            if (fullscreen) {
+                val fit = withContext(Dispatchers.IO) {
+                    val backend = fullscreenBackend(rememberOriginal = true)
+                    physicalBefore = backend.snapshot()
+                    FullscreenDisplay.apply(FullscreenDisplay.Size(previous.width, previous.height), backend) {
+                        activeSessions.isNotEmpty()
+                    }
+                }
+                check(fit.applied) { fit.message }
+            } else {
+                check(withContext(Dispatchers.IO) { restoreFullscreenDisplay() }) {
+                    tr("未能恢复手机原分辨率", "Could not restore the phone's original resolution")
                 }
             }
-            check(fit.applied) { fit.message }
             check(withContext(Dispatchers.IO) { displayClient().action("leave") }) { tr("未能返回手机主屏", "Could not return to the phone screen") }
             restorePhysicalCapture()
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
-                launcher = tr("手机主屏（保留虚拟屏）", "Phone screen (virtual display kept)"), mainPanelOff = true)
-            SunshineLogManager.log("VIRTUAL_HOME_EXIT", "Secondary HOME released; primary captured fullscreen with retained display and panel off")
-            FullscreenDisplay.Result(true, tr("已返回手机主屏，保留虚拟屏和全屏息屏串流", "Returned to the phone screen. The virtual display was kept and fullscreen streaming continues with the physical panel off."))
+                launcher = tr("手机主屏（保留虚拟屏）", "Phone screen (virtual display kept)"), mainPanelOff = true,
+                width = frameDispatcher.sourceWidth, height = frameDispatcher.sourceHeight, sunshineDesktop = false)
+            SunshineLogManager.log("VIRTUAL_HOME_EXIT", "Secondary HOME released; primary streamed with retained display and panel off")
+            FullscreenDisplay.Result(true, tr("已返回手机主屏，保留虚拟屏并继续息屏串流", "Returned to the phone screen. The virtual display was kept and streaming continues with the physical panel off."))
         } catch (error: Exception) {
             // A capture switch failure must never advertise an old secondary
             // display while the dispatcher is already mirroring the primary.
@@ -1224,7 +1248,10 @@ class SunshineRuntimeManager private constructor() {
                     val native = engineClient?.videoSessions()?.firstOrNull { it.threadId == selected.videoThreadId }
                         ?: return@withLock FullscreenDisplay.Result(false, tr("模式已保存，等待连接准备完成", "Mode saved. Waiting for the connection."))
                     val snapshot = org.json.JSONObject(displayClient().snapshot())
-                    val size = if (mode == StreamDisplayMode.FULLSCREEN) FullscreenDisplay.Size(native.requestedWidth, native.requestedHeight)
+                    val followClient = SunshineDesktopResolution.followsClient(state.sunshineDesktop, mode)
+                    val size = if (followClient)
+                        SunshineDesktopResolution.clientSize(native.requestedWidth, native.requestedHeight)
+                            ?: return@withLock FullscreenDisplay.Result(false, tr("Moonlight 请求的分辨率无效", "Moonlight requested an unsupported resolution"))
                         else if (state.systemDexMirror && state.displayId > 0)
                             FullscreenDisplay.Size(snapshot.optInt("default_dex_width", state.width), snapshot.optInt("default_dex_height", state.height))
                         else primaryDefaultSize()

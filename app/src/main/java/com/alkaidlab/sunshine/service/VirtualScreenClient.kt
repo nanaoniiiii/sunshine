@@ -12,7 +12,7 @@ data class VirtualScreenState(val active: Boolean = false, val busy: Boolean = f
     val width: Int = 0, val height: Int = 0, val mode: String = "desktop", val launcher: String = "", val error: String? = null,
     val requestedRefreshRate: Int = 0, val actualRefreshRate: Float = 0f, val refreshRateRequestSupported: Boolean = false,
     val dexRequested: Boolean = false, val dexActive: Boolean = false, val detail: String = "", val systemDexMirror: Boolean = false,
-    val mainPanelOff: Boolean = false, val desktopControls: Boolean = false, val retainedDisplayId: Int = -1)
+    val mainPanelOff: Boolean = false, val desktopControls: Boolean = false, val retainedDisplayId: Int = -1, val sunshineDesktop: Boolean = false)
 
 private class DisplayServiceRegistration(
     private val callback: VerifiedServiceBinding.Callback<ISunshineDisplayController>
