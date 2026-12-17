@@ -43,7 +43,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
     private var homeSuppressedUntil = 0L
     private var owner: IBinder? = null
     private val died = IBinder.DeathRecipient { destroy() }
-    private var panelOff = false
+    private val mainPanel = MainPanelPower(AndroidMainPanelPower(shell)::resolve)
     private var wake: PowerManager.WakeLock? = null
     private var virtualWake: PowerManager.WakeLock? = null
     private var desktopBefore: String? = null
@@ -205,12 +205,11 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
             disableAndroidDesktop()
             wake = (shell.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "Sunshine:MainScreenStreaming").apply { acquire() }
-            panelOff = true
-            setPanelPower(0)
+            mainPanel.blank()
             return true
         } catch (e: Exception) {
-            closeDisplay()
-            throw IllegalStateException((e.cause ?: e).message, e)
+            try { closeDisplay() } catch (cleanup: Exception) { e.addSuppressed(cleanup) }
+            throw IllegalStateException(DisplayFailureMessage.from(e), e)
         }
     }
 
@@ -228,12 +227,11 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         }
         // Preserve the virtual display, owner watch and wake resources. Putting
         // display 0 to sleep would let OEM policies demote active stream workers.
-        setPanelPower(if (off) 0 else 2)
-        panelOff = off
+        if (off) mainPanel.blank() else mainPanel.restore()
         if (off && primaryDex != null) handler.postDelayed({
             synchronized(this) {
-                if (panelOff && nativeDexMirror === primaryDex && owner?.isBinderAlive == true)
-                    try { setPanelPower(0) } catch (e: Exception) { android.util.Log.e("SunshineDesktopControls", "Cannot reapply panel blanking", e) }
+                if (mainPanel.isBlanked && nativeDexMirror === primaryDex && owner?.isBinderAlive == true)
+                    try { mainPanel.reapplyBlank() } catch (e: Exception) { android.util.Log.e("SunshineDesktopControls", "Cannot reapply panel blanking", e) }
             }
         }, 250)
         return true
@@ -426,6 +424,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         if (nativeDexMirror != null || guardedDisplayId != id) return false
         requireDisplayUserUnlocked(shell, "请先解锁主机")
         val retained = display ?: return false
+        val panelControl = mainPanel.prepare()
         guardedDisplayId = -1
         handler.removeCallbacks(homeWatch)
         // Keep this owned display and its death watch alive. The host switches
@@ -434,15 +433,14 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
             retained.surface = null
             mode = "screen_off"
             launcher = "手机主屏（保留虚拟屏）"
-            panelOff = true
             val down = injectKey(KeyEvent.KEYCODE_HOME, true, 0)
             val up = injectKey(KeyEvent.KEYCODE_HOME, false, 0)
             check(down && up) { "未能切回手机主屏主页" }
-            setPanelPower(0)
+            mainPanel.blank(panelControl)
             return true
         } catch (error: Exception) {
             mode = "desktop"
-            if (runCatching { setPanelPower(2) }.isSuccess) panelOff = false
+            try { mainPanel.restore() } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
             guardHome(id)
             throw error
         }
@@ -557,34 +555,21 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         return false
     }
 
-    private fun setPanelPower(value: Int) {
-        val type = Class.forName("android.view.SurfaceControl")
-        val tokens = try {
-            val ids = type.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
-            check(ids.isNotEmpty())
-            val mainDisplay = (shell.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
-            val unique = Display::class.java.getMethod("getUniqueId").invoke(mainDisplay) as String
-            val internal = unique.removePrefix("local:").toLongOrNull()?.takeIf { it in ids } ?: ids.first()
-            listOf(type.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType).invoke(null, internal) as IBinder)
-        } catch (_: Exception) {
-            listOf(type.getMethod("getInternalDisplayToken").invoke(null) as IBinder)
-        }
-        check(tokens.isNotEmpty()) { "没有找到本机屏幕" }
-        val method = type.getMethod("setDisplayPowerMode", IBinder::class.java, Int::class.javaPrimitiveType)
-        tokens.forEach { method.invoke(null, it, value) }
-    }
-
     @Synchronized override fun closeDisplay() {
         var restoreError: Exception? = null
+        fun remember(error: Exception) {
+            val first = restoreError
+            if (first == null) restoreError = error else first.addSuppressed(error)
+        }
         mode = ""
         guardedDisplayId = -1
         handler.removeCallbacks(homeWatch)
-        if (panelOff) try { setPanelPower(2); panelOff = false } catch (e: Exception) { restoreError = e }
-        try { nativeDexMirror?.close() } catch (e: Exception) { restoreError = e } finally { nativeDexMirror = null }
-        try { dexSize?.close(); dexSize = null } catch (e: Exception) { restoreError = e }
+        try { mainPanel.restore() } catch (e: Exception) { remember(e) }
+        try { nativeDexMirror?.close() } catch (e: Exception) { remember(e) } finally { nativeDexMirror = null }
+        try { dexSize?.close(); dexSize = null } catch (e: Exception) { remember(e) }
         dexDefaultSize = null
-        try { localDex?.close() } catch (e: Exception) { restoreError = e } finally { localDex = null }
-        try { standaloneDex?.close() } catch (e: Exception) { restoreError = e } finally { standaloneDex = null }
+        try { localDex?.close() } catch (e: Exception) { remember(e) } finally { localDex = null }
+        try { standaloneDex?.close() } catch (e: Exception) { remember(e) } finally { standaloneDex = null }
         try { virtualWake?.release() } catch (_: Exception) {}; virtualWake = null
         try { wake?.release() } catch (_: Exception) {}; wake = null
         try { display?.release() } catch (_: Exception) {}; display = null
@@ -593,17 +578,17 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
             try {
                 putSetting("force_desktop_mode_on_external_displays", desktopBefore)
                 settingsChanged = false
-            } catch (e: Exception) { restoreError = e }
+            } catch (e: Exception) { remember(e) }
         }
         dexActive = false
         displayOptions = null
         launcher = ""
         details.clear()
         dexRouteDetail = ""
-        if (restoreError != null) throw IllegalStateException("显示恢复失败：${restoreError.message}", restoreError)
+        restoreError?.let { throw IllegalStateException("显示恢复失败：${DisplayFailureMessage.from(it)}", it) }
     }
 
-    private fun inputDisplayId(): Int? = if (mode == "screen_off" && panelOff) Display.DEFAULT_DISPLAY
+    private fun inputDisplayId(): Int? = if (mode == "screen_off") Display.DEFAULT_DISPLAY
         else nativeDexMirror?.source?.displayId ?: display?.display?.displayId
 
     private fun send(event: InputEvent): Boolean { return try {
@@ -647,7 +632,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         .put("default_dex_width", dexDefaultSize?.width ?: nativeMetrics.widthPixels)
         .put("default_dex_height", dexDefaultSize?.height ?: nativeMetrics.heightPixels)
         .put("local_dex_stage", localDex?.stage ?: "idle").put("local_dex_error", localDex?.failure?.message ?: "")
-        .put("launcher", launcher).put("mode", mode).put("panel_off", panelOff)
+        .put("launcher", launcher).put("mode", mode).put("panel_off", mainPanel.isBlanked)
         .put("requested_refresh_rate", requestedRefreshRate).put("actual_refresh_rate", (nativeDexMirror?.source ?: display?.display)?.refreshRate ?: 0f)
         .put("system_dex_mirror", nativeDexMirror != null)
         .put("refresh_rate_request_supported", refreshRateRequestSupported).put("dex_requested", dexRequested)

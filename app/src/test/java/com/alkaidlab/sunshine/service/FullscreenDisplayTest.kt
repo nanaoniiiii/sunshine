@@ -152,4 +152,76 @@ class FullscreenDisplayTest {
         assertEquals(false, FullscreenDisplay.parseFixedRotation("Display: mDisplayId=0 stacks=3\nmFixedToUserRotation=false\nDisplay: mDisplayId=22\nmFixedToUserRotation=true"))
         assertNull(FullscreenDisplay.parseFixedRotation("Permission denied"))
     }
+
+    @Test fun exactWindowManagerPoliciesRoundTripAndRejectAmbiguousDiagnostics() {
+        for (policy in FullscreenDisplay.FixedRotationPolicy.entries) {
+            assertEquals(policy, FullscreenDisplay.parseFixedRotationPolicy("  " + policy.token + "\r\n"))
+        }
+        for (output in listOf("", "true", "Permission denied", "default\nunknown", "0")) {
+            assertNull(FullscreenDisplay.parseFixedRotationPolicy(output))
+        }
+        assertEquals(FullscreenDisplay.RotationSetting(true, null), FullscreenDisplay.parseRotationSetting("free\n"))
+        assertEquals(FullscreenDisplay.RotationSetting(false, 3), FullscreenDisplay.parseRotationSetting("lock 3"))
+        assertNull(FullscreenDisplay.parseRotationSetting("lock 4"))
+        assertNull(FullscreenDisplay.parseRotationSetting("Error: lock 0"))
+    }
+
+    @Test fun sizeParserRetainsOemOverrideAndRejectsAnUnrestorableSnapshot() {
+        val wmOutput = " Physical size : 1200 X 2608\r\n Override size : 1080 \u00d7 2400\r\n"
+        val snapshot = checkNotNull(FullscreenDisplay.parseOverride(wmOutput))
+        assertEquals(FullscreenDisplay.Size(1200, 2608), snapshot.physical)
+        assertEquals(FullscreenDisplay.Size(1080, 2400), snapshot.override)
+        assertNull(FullscreenDisplay.parseOverride("Physical size: 1200x2608\nOverride size: unavailable"))
+        assertNull(FullscreenDisplay.parseOverride("Physical size: 0x2608"))
+        assertNull(FullscreenDisplay.parseOverride("Physical size: 1200x2608\nPhysical size: 1920x1080"))
+    }
+
+    @Test fun landscape1440pRestoresOriginalOverrideAndExactDefaultPolicy() {
+        val original = FullscreenDisplay.Size(1080, 2400)
+        val display = Display().apply { overrideSize = original }
+        val before = FullscreenDisplay.Snapshot(
+            override = original, rotation = 0, physical = FullscreenDisplay.Size(1200, 2608),
+            autoRotate = true, userRotation = 3, fixedRotationPolicy = FullscreenDisplay.FixedRotationPolicy.DEFAULT
+        )
+        val policies = mutableListOf<FullscreenDisplay.FixedRotationPolicy>()
+        val backend = object : FullscreenDisplay.Backend by display {
+            override fun snapshot() = before
+            override fun setFixedRotationPolicy(policy: FullscreenDisplay.FixedRotationPolicy): Boolean {
+                policies += policy
+                return true
+            }
+        }
+        assertTrue(FullscreenDisplay.apply(FullscreenDisplay.Size(2560, 1440), backend) { true }.applied)
+        assertEquals(FullscreenDisplay.Size(1440, 2560), display.overrideSize)
+        assertTrue(FullscreenDisplay.restore(before, backend))
+        assertEquals(original, display.overrideSize)
+        assertEquals(listOf(FullscreenDisplay.FixedRotationPolicy.DEFAULT), policies)
+        assertEquals(3 to true, display.rotations.last())
+    }
+
+    @Test fun failedReadOrFailedRecoverySnapshotNeverMutatesDisplay() {
+        val display = Display()
+        var prepares = 0
+        val unreadable = object : FullscreenDisplay.Backend by display {
+            override fun snapshot(): FullscreenDisplay.Snapshot? = null
+            override fun prepareMutation(before: FullscreenDisplay.Snapshot): Boolean {
+                prepares++
+                return true
+            }
+        }
+        val requested = FullscreenDisplay.Size(2560, 1440)
+        assertFalse(FullscreenDisplay.apply(requested, unreadable) { true }.applied)
+        assertEquals(0, prepares)
+        val unsaved = object : FullscreenDisplay.Backend by display {
+            override fun prepareMutation(before: FullscreenDisplay.Snapshot): Boolean {
+                prepares++
+                return false
+            }
+        }
+        assertFalse(FullscreenDisplay.apply(requested, unsaved) { true }.applied)
+        assertEquals(1, prepares)
+        assertTrue(display.rotations.isEmpty())
+        assertTrue(display.commands.isEmpty())
+        assertFalse(display.fixedRotation)
+    }
 }

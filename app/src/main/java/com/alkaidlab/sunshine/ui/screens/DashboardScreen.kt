@@ -150,6 +150,13 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
                         }
                         val target = diagnostics?.frames?.targets?.firstOrNull { it.threadId == session.videoThreadId }
                         val native = diagnostics?.video?.firstOrNull { it.threadId == session.videoThreadId }
+                        if (native != null && native.requestedWidth > 0 && native.requestedHeight > 0) {
+                            val differs = session.width != native.requestedWidth || session.height != native.requestedHeight
+                            val note = if (streamDisplayMode == StreamDisplayMode.FULLSCREEN && differs)
+                                " · 当前尺寸未匹配" else ""
+                            Text("Moonlight 请求：${native.requestedWidth} × ${native.requestedHeight}$note",
+                                color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("送帧 ${target?.let { "%.1f".format(it.measuredFps) } ?: "—"} FPS", color = TextSecondary, style = MaterialTheme.typography.bodySmall)
                             Text("GPU送帧 ${target?.gpuHandoffMs?.let { "%.2f".format(it) } ?: "—"} ms", color = TextSecondary, style = MaterialTheme.typography.bodySmall)

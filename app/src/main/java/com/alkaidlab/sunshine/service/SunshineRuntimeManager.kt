@@ -996,31 +996,70 @@ class SunshineRuntimeManager private constructor() {
             .put("rotation", before.rotation)
             .put("physicalWidth", before.physical.width).put("physicalHeight", before.physical.height)
             .put("autoRotate", before.autoRotate).put("fixedRotation", before.fixedRotation)
+            .put("fixedRotationPolicy", before.fixedRotationPolicy?.token)
         check(prefs.edit().putString("original", data.toString()).commit())
     }
 
     private fun fullscreenBackend(rememberOriginal: Boolean = false): FullscreenDisplay.Backend {
         // Some Android versions print valid wm help with exit code -1 (255); mutations still require 0.
         val help = PrivilegedShell.run(arrayOf("wm", "help"), acceptedExitCodes = setOf(0, 1, 255)).orEmpty()
-        val fixedCommand = FullscreenDisplay.rotationCommand(help, fixed = true)
-        val rotationCommand = FullscreenDisplay.rotationCommand(help)
+        val fixedCommand = FullscreenDisplay.rotationCommand(help, fixed = true) ?: "fixed-to-user-rotation"
+        val rotationCommand = FullscreenDisplay.rotationCommand(help) ?: "user-rotation"
+        fun readWm(command: String, explicit: Boolean = true): String? =
+            PrivilegedShell.run(if (explicit) arrayOf("wm", command, "-d", "0") else arrayOf("wm", command), 3000)
+        fun defaultDisplay() = captureDisplayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: context?.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        fun snapshotFailure(stage: String): FullscreenDisplay.Snapshot? {
+            SunshineLogManager.log("FULLSCREEN_ERR", "Cannot snapshot the default display: $stage")
+            return null
+        }
         return object : FullscreenDisplay.Backend {
-            override fun rotation() = captureDisplayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+            override fun rotation() = checkNotNull(defaultDisplay()) { "Default display unavailable" }.rotation
             override fun snapshot(): FullscreenDisplay.Snapshot? {
-                val output = PrivilegedShell.run(arrayOf("wm", "size")) ?: return null
-                val windows = PrivilegedShell.run(arrayOf("dumpsys", "window", "displays")) ?: return null
-                val fixed = FullscreenDisplay.parseFixedRotation(windows) ?: return null
-                val resolver = context?.contentResolver ?: return null
-                return FullscreenDisplay.parseOverride(output)?.copy(rotation = rotation(), fixedRotation = fixed,
-                    autoRotate = android.provider.Settings.System.getInt(resolver, "accelerometer_rotation", 0) != 0,
-                    userRotation = android.provider.Settings.System.getInt(resolver, "user_rotation", rotation()))
-                    ?.also { if (rememberOriginal) rememberFullscreenDisplay(it) }
+                val size = readWm("size")?.let(FullscreenDisplay::parseOverride)
+                    ?: readWm("size", explicit = false)?.let(FullscreenDisplay::parseOverride)
+                    ?: return snapshotFailure("size or original override unavailable")
+                // Read the actual policy rather than the derived mFixedToUserRotation boolean in
+                // dumpsys. In particular default must not be restored as explicitly disabled.
+                val fixed = readWm(fixedCommand)?.let(FullscreenDisplay::parseFixedRotationPolicy)
+                    ?: readWm(fixedCommand, explicit = false)?.let(FullscreenDisplay::parseFixedRotationPolicy)
+                    ?: return snapshotFailure("fixed rotation policy unavailable")
+                val resolver = context?.contentResolver ?: return snapshotFailure("host context unavailable")
+                val rotation = defaultDisplay()?.rotation ?: return snapshotFailure("default display unavailable")
+                val mode = readWm(rotationCommand)?.let(FullscreenDisplay::parseRotationSetting)
+                    ?: readWm(rotationCommand, explicit = false)?.let(FullscreenDisplay::parseRotationSetting)
+                val userRotation = mode?.lockedRotation
+                    ?: android.provider.Settings.System.getInt(resolver, "user_rotation", 0).takeIf { it in 0..3 }
+                    ?: return snapshotFailure("user rotation out of range")
+                val autoRotate = mode?.autoRotate ?: when (
+                    android.provider.Settings.System.getInt(resolver, "accelerometer_rotation", -1)
+                ) {
+                    0 -> false
+                    1 -> true
+                    else -> return snapshotFailure("user rotation mode unavailable")
+                }
+                return size.copy(rotation = rotation, fixedRotation = fixed == FullscreenDisplay.FixedRotationPolicy.ENABLED,
+                    autoRotate = autoRotate, userRotation = userRotation, fixedRotationPolicy = fixed)
             }
-            override fun setFixedRotation(enabled: Boolean): Boolean = fixedCommand != null &&
-                PrivilegedShell.run(arrayOf("wm", fixedCommand, if (enabled) "enabled" else "disabled"), 3000) != null
-            override fun setRotation(rotation: Int, autoRotate: Boolean): Boolean = rotationCommand != null &&
-                PrivilegedShell.run(if (autoRotate) arrayOf("wm", rotationCommand, "free")
-                    else arrayOf("wm", rotationCommand, "lock", rotation.toString()), 3000) != null
+            override fun prepareMutation(before: FullscreenDisplay.Snapshot): Boolean {
+                if (rememberOriginal) rememberFullscreenDisplay(before)
+                return true
+            }
+            override fun setFixedRotation(enabled: Boolean): Boolean =
+                setFixedRotationPolicy(if (enabled) FullscreenDisplay.FixedRotationPolicy.ENABLED
+                    else FullscreenDisplay.FixedRotationPolicy.DISABLED)
+            override fun setFixedRotationPolicy(policy: FullscreenDisplay.FixedRotationPolicy): Boolean =
+                PrivilegedShell.run(arrayOf("wm", fixedCommand, policy.token), 3000) != null
+            override fun setRotation(rotation: Int, autoRotate: Boolean): Boolean {
+                val restoredAngle = PrivilegedShell.run(
+                    arrayOf("wm", rotationCommand, "lock", rotation.toString()), 3000
+                ) != null
+                if (!autoRotate) return restoredAngle
+                // Freeing rotation alone preserves the current user angle, now our test angle.
+                // Restore the saved angle and switch back to free mode, even if the first write fails.
+                val restoredMode = PrivilegedShell.run(arrayOf("wm", rotationCommand, "free"), 3000) != null
+                return restoredAngle && restoredMode
+            }
             override fun setOverride(size: FullscreenDisplay.Size?) =
                 PrivilegedShell.run(arrayOf("wm", "size", size?.toString() ?: "reset"), 3000) != null
             override fun awaitDisplay(size: FullscreenDisplay.Size): Boolean {
@@ -1089,8 +1128,12 @@ class SunshineRuntimeManager private constructor() {
         val data = org.json.JSONObject(raw)
         val size = if (data.getInt("width") > 0 && data.getInt("height") > 0)
             FullscreenDisplay.Size(data.getInt("width"), data.getInt("height")) else null
-        val before = FullscreenDisplay.Snapshot(size, 0, autoRotate = data.getBoolean("autoRotate"),
-            userRotation = data.getInt("userRotation"), fixedRotation = data.getBoolean("fixedRotation"))
+        val fixedPolicy = if (data.has("fixedRotationPolicy")) {
+            FullscreenDisplay.parseFixedRotationPolicy(data.getString("fixedRotationPolicy")) ?: return false
+        } else null
+        val before = FullscreenDisplay.Snapshot(size, data.optInt("rotation"), autoRotate = data.getBoolean("autoRotate"),
+            userRotation = data.getInt("userRotation"), fixedRotation = data.getBoolean("fixedRotation"),
+            fixedRotationPolicy = fixedPolicy)
         if (!FullscreenDisplay.restore(before, fullscreenBackend())) return false
         check(prefs.edit().remove("original").commit())
         appliedFullscreen = null
