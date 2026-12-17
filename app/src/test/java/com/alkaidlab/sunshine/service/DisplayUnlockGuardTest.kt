@@ -44,4 +44,14 @@ class DisplayUnlockGuardTest {
             requireDisplayUserUnlocked(context, "unlock required")
         }
     }
+
+    @Test fun fallbackOnlyForTheKnownShellRuntimeFailure() {
+        val issue = "ApplicationSharedMemory not initialized"
+        assertTrue(useDirectDisplayLockQuery(37, 2000, issue))
+        assertTrue(useDirectDisplayLockQuery(37, 0, issue))
+        assertFalse(useDirectDisplayLockQuery(37, 10369, issue))
+        assertFalse(useDirectDisplayLockQuery(35, 2000, issue))
+        assertFalse(useDirectDisplayLockQuery(37, 2000, "different failure"))
+        assertFalse(useDirectDisplayLockQuery(37, 2000, null))
+    }
 }
