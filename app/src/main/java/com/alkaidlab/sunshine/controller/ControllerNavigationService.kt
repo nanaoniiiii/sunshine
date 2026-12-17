@@ -24,7 +24,8 @@ class ControllerNavigationService : AccessibilityService() {
         private val main = Handler(Looper.getMainLooper())
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected
-        fun navigate(command: String, displayId: Int, fallback: () -> Unit) { main.post {
+        fun navigate(command: String, displayId: Int, fallback: () -> Unit, stillValid: () -> Boolean = { true }) { main.post {
+            if (!stillValid()) return@post
             val applied = try { instance?.move(command, displayId) == true } catch (error: Exception) {
                 ControllerAdapter.navigationOutcome("", "控件导航未能完成：${error.javaClass.simpleName}")
                 android.util.Log.w("SunshineNavigation", "Navigation failed", error)
@@ -32,7 +33,8 @@ class ControllerNavigationService : AccessibilityService() {
             }
             if (!applied) fallback()
         } }
-        fun global(action: Int, displayId: Int, fallback: () -> Unit) { main.post {
+        fun global(action: Int, displayId: Int, stillValid: () -> Boolean, fallback: () -> Unit) { main.post {
+            if (!stillValid()) return@post
             if (displayId != 0 || instance?.performGlobalAction(action) != true) fallback()
         } }
         fun hideFocus() { main.post { instance?.clearFocus() } }
@@ -58,6 +60,7 @@ class ControllerNavigationService : AccessibilityService() {
     override fun onInterrupt() { ControllerAdapter.navigationInterrupted(); clearFocus(); closeWheel(); clearMouseCursor() }
     override fun onDestroy() { clearFocus(); closeWheel(); clearMouseCursor(); if (instance === this) { instance = null; _connected.value = false; ControllerAdapter.navigationChanged(false) }; super.onDestroy() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (Build.VERSION.SDK_INT >= 33 && frameDisplay > 0 && event.displayId >= 0 && event.displayId != frameDisplay) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.windowId != cursorWindow &&
             event.className != RadialWheelView::class.java.name && event.className != FocusFrame::class.java.name && event.className != "android.widget.Toast") {
             cursor = null; cursorWindow = -1; clearFocus()

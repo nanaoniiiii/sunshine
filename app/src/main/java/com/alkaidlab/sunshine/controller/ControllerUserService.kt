@@ -5,7 +5,11 @@ import android.content.ComponentName
 import android.content.Intent
 import android.app.usage.UsageStatsManager
 import android.os.*
+import android.hardware.display.DisplayManager
+import android.view.InputDevice
 import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import com.alkaidlab.sunshine.service.IControllerListener
 import com.alkaidlab.sunshine.service.IControllerService
@@ -42,6 +46,19 @@ class ControllerUserService(context: Context) : IControllerService.Stub() {
     private var watchFd = -1
     private var excluded = emptySet<String>()
     private val pads = mutableMapOf<Int, Int>()
+    private data class PadBinding(val display: Int, val deviceId: Int, val descriptor: String)
+    private val padBindings = mutableMapOf<Int, PadBinding>()
+    private val inputManager by lazy { shell.getSystemService(Context.INPUT_SERVICE) }
+    private val addPadAssociation by lazy {
+        inputManager.javaClass.getMethod("addUniqueIdAssociationByDescriptor", String::class.java, String::class.java)
+    }
+    private val removePadAssociation by lazy {
+        inputManager.javaClass.getMethod("removeUniqueIdAssociationByDescriptor", String::class.java)
+    }
+    private val associatedDisplay by lazy { InputDevice::class.java.getMethod("getAssociatedDisplayId") }
+    private val setEventDisplay by lazy { InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
+    private val injectEvent by lazy { inputManager.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType) }
+
     private var loadError: String? = null
     private val navigationComponent = ComponentName("com.alkaidlab.sunshine", "com.alkaidlab.sunshine.controller.ControllerNavigationService").flattenToString()
     private val navigationSettings = ControllerNavigationSettings(navigationComponent,
@@ -203,7 +220,72 @@ class ControllerUserService(context: Context) : IControllerService.Stub() {
         val fd = pads[id] ?: ControllerNative.createGamepad(id).also { if (it >= 0) pads[id] = it }
         fd >= 0 && ControllerNative.writeGamepad(fd, buttons, lx, ly, rx, ry, lt, rt)
     }
-    override fun releaseGamepad(id: Int) = synchronized(lock) { pads.remove(id)?.let { ControllerNative.destroyGamepad(it) }; Unit }
+    // 0: Android is still discovering the device / applying its route.
+    // Never emit to an unbound device just because registration is slow.
+    override fun gamepadOnDisplay(id: Int, displayId: Int, buttons: Int, lx: Float, ly: Float,
+        rx: Float, ry: Float, lt: Float, rt: Float): Int = synchronized(lock) {
+        if (!running || loadError != null || id !in 0..63 || displayId <= 0) return@synchronized -1
+        val identity = Binder.clearCallingIdentity()
+        try {
+            val binding = padBindings[id]
+            if (binding != null && binding.display != displayId) return@synchronized -1
+            val fd = pads[id] ?: ControllerNative.createGamepad(id).also { if (it >= 0) pads[id] = it }
+            if (fd < 0) return@synchronized -1
+
+            val input = if (binding != null) InputDevice.getDevice(binding.deviceId) ?: return@synchronized -1
+                else InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice)
+                    .singleOrNull { it.name == "Sunshine RemotePad $id" && it.supportsSource(InputDevice.SOURCE_JOYSTICK) }
+                    ?: return@synchronized 0
+            if (binding == null) {
+                val display = shell.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
+                    ?: return@synchronized -1
+                val uniqueId = android.view.Display::class.java.getMethod("getUniqueId").invoke(display) as? String
+                    ?: return@synchronized -1
+                // Do not overwrite an association that belongs to a different device.
+                if (InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice)
+                        .any { it.id != input.id && it.descriptor == input.descriptor }) return@synchronized -1
+                addPadAssociation.invoke(inputManager, input.descriptor, uniqueId)
+                padBindings[id] = PadBinding(displayId, input.id, input.descriptor)
+                return@synchronized 0
+            }
+            if (input.descriptor != binding.descriptor) return@synchronized -1
+            if (associatedDisplay.invoke(input) != displayId) return@synchronized 0
+            if (ControllerNative.writeGamepad(fd, buttons, lx, ly, rx, ry, lt, rt)) 1 else -1
+        } catch (error: Exception) {
+            android.util.Log.w("SunshineController", "Gamepad display binding failed: display=$displayId", error)
+            -1
+        } finally { Binder.restoreCallingIdentity(identity) }
+    }
+    private fun releasePadLocked(id: Int) {
+        // Disconnect the gamepad before removing its route: even a synthetic
+        // release must not be sent to the newly focused physical screen.
+        pads.remove(id)?.let { ControllerNative.destroyGamepad(it) }
+        val binding = padBindings.remove(id) ?: return
+        val identity = Binder.clearCallingIdentity()
+        try { removePadAssociation.invoke(inputManager, binding.descriptor) }
+        catch (error: Exception) { android.util.Log.w("SunshineController", "Could not remove gamepad display binding", error) }
+        finally { Binder.restoreCallingIdentity(identity) }
+    }
+    override fun releaseGamepad(id: Int) = synchronized(lock) { releasePadLocked(id) }
+
+    override fun keyOnDisplay(code: Int, displayId: Int): Boolean {
+        if (displayId <= 0) return false
+        val identity = Binder.clearCallingIdentity()
+        return try {
+            val now = SystemClock.uptimeMillis()
+            var ok = true
+            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                val event = KeyEvent(now, now, action, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    0, 0, InputDevice.SOURCE_KEYBOARD)
+                setEventDisplay.invoke(event, displayId)
+                if (injectEvent.invoke(inputManager, event, 0) != true) ok = false
+            }
+            ok
+        } catch (error: Exception) {
+            android.util.Log.w("SunshineController", "Key injection failed: display=$displayId", error)
+            false
+        } finally { Binder.restoreCallingIdentity(identity) }
+    }
     override fun motion(event: MotionEvent, displayId: Int, actionButton: Int): Boolean = try {
         if (actionButton != 0) MotionEvent::class.java.getMethod("setActionButton", Int::class.javaPrimitiveType).invoke(event, actionButton)
         InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, displayId)
@@ -329,7 +411,7 @@ class ControllerUserService(context: Context) : IControllerService.Stub() {
             try { ControllerNative.grab(it.fd, false) } finally { ControllerNative.close(it.fd) }
         }
         devices.clear()
-        pads.values.forEach { ControllerNative.destroyGamepad(it) }; pads.clear()
+        (pads.keys + padBindings.keys).toList().forEach(::releasePadLocked)
         // Release physical devices before potentially slow OEM settings writes.
         enableNavigation(false)
         listener = null; lastList = ""; nextScan = 0

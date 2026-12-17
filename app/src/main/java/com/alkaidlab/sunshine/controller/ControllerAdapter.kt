@@ -67,6 +67,9 @@ object ControllerAdapter {
     val settingsRevision: StateFlow<Int> = _settingsRevision
     @Volatile private var captureUntil = 0L
     private var currentDisplay = -1
+    private var lastBindingTarget: Int? = null
+    private var displayObserver: Job? = null
+    private val pendingPads = mutableMapOf<String, Long>()
     private var mouseX = 0f; private var mouseY = 0f
     private val heldMouse = mutableMapOf<String, Int>()
     private var mouseDownAt = 0L
@@ -85,6 +88,31 @@ object ControllerAdapter {
         if (!::context.isInitialized) synchronized(this) { if (!::context.isInitialized) context = value.applicationContext }
     }
     fun enabled(): Boolean = prefs().getBoolean("enabled", false)
+    fun bindToVirtualDisplay(): Boolean = prefs().getBoolean("bind_to_virtual_display", false)
+    fun setBindToVirtualDisplay(value: Boolean) {
+        prefs().edit().putBoolean("bind_to_virtual_display", value).apply()
+        _settingsRevision.value++
+        handler.post { if (wanted) wakeTick() }
+    }
+    private fun bindingTarget(runtime: SunshineRuntimeManager = SunshineRuntimeManager.getInstance()): Int? {
+        val state = runtime.virtualScreenState.value
+        return ControllerDisplayBinding.target(enabled() && bindToVirtualDisplay(), state.active, state.busy, state.displayId)
+    }
+    private fun syncBindingTarget(): Int? {
+        val target = bindingTarget()
+        if (target != lastBindingTarget) {
+            lastBindingTarget = target
+            cancelGesture()
+            cancelWheel()
+            ControllerNavigationService.hideFocus()
+            heldMouse.keys.toList().forEach(::releaseMouse)
+            virtualIds.values.toList().forEach { id -> callService(Unit) { it.releaseGamepad(id) } }
+            virtualIds.clear()
+            pendingPads.clear()
+            nextMetrics = 0L
+        }
+        return target
+    }
     fun bindings(): Map<String, ControllerAction> = prefs().all.mapNotNull { (key, value) ->
         if (key.startsWith("binding_")) runCatching { key.removePrefix("binding_") to ControllerAction.valueOf(value as String) }.getOrNull() else null
     }.toMap()
@@ -128,7 +156,11 @@ object ControllerAdapter {
         _trace.value = (_trace.value + ControllerTrace(SystemClock.uptimeMillis(), deviceName(device), input, operation, reducers[device]?.mode)).takeLast(60)
     }
     private fun showMode(mode: ControllerMode) { main.post {
-        val display = (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(SunshineRuntimeManager.getInstance().sourceDisplayId)
+        val runtime = SunshineRuntimeManager.getInstance()
+        val pinned = bindingTarget(runtime)
+        if (pinned == ControllerDisplayBinding.PAUSED) return@post
+        val display = (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(pinned ?: runtime.sourceDisplayId)
+        if (pinned != null && display == null) return@post
         val displayContext = if (display != null) context.createDisplayContext(display) else context
         modeToast?.cancel()
         modeToast = Toast.makeText(displayContext, "Sunshine · ${mode.title}模式", Toast.LENGTH_SHORT).also { it.show() }
@@ -140,6 +172,11 @@ object ControllerAdapter {
             if (wanted) return@post
             wanted = true; overrides = bindings()
             _status.value = _status.value.copy(running = true, systemNavigation = ControllerNavigationService.connected.value)
+            displayObserver = scope.launch {
+                SunshineRuntimeManager.getInstance().virtualScreenState.collect {
+                    handler.post { if (wanted) wakeTick() }
+                }
+            }
             connect(); handler.post(tick)
         }
     }
@@ -150,6 +187,7 @@ object ControllerAdapter {
         // Preserve a start() already queued by a rapid service restart.
         // Old physical callbacks use epoch; remote callbacks use remoteEpoch.
         handler.removeCallbacks(tick)
+        displayObserver?.cancel(); displayObserver = null
         disconnect()
         _status.value = ControllerStatus()
     } }
@@ -277,7 +315,7 @@ object ControllerAdapter {
         val oldArgs = args; val oldConnection = connection
         if (oldArgs != null && oldConnection != null) try { rikka.shizuku.Shizuku.unbindUserService(oldArgs, oldConnection, true) } catch (_: Exception) {}
         service = null; args = null; connection = null; binding = false; preparing = false
-        acquired.clear(); reducers.clear(); virtualIds.clear(); radial.clear()
+        acquired.clear(); reducers.clear(); virtualIds.clear(); radial.clear(); pendingPads.clear()
         _live.value = emptyList()
         reportCount = 0; maxReportDelay = 0; nextReportPublish = 0
         _status.value = _status.value.copy(ready = false, devices = emptyList(), modes = emptyMap(), detail = if (enabled()) "等待输入服务" else "适配器已关闭")
@@ -301,6 +339,7 @@ object ControllerAdapter {
     private fun remove(device: String) {
         if (wheelOwner == device) cancelWheel()
         radial.remove(device)
+        pendingPads.remove(device)
         if (gestureOwner == device) cancelGesture()
         releaseMouse(device)
         reducers.remove(device); acquired.remove(device)
@@ -343,6 +382,7 @@ object ControllerAdapter {
             reducers[device] = created
             publishModes()
         }
+        updateInputDisplay(SystemClock.uptimeMillis())
         val previous = reducer.sample
         val mouseMode = reducer.mode == ControllerMode.MOUSE
         val tokens = reducer.update(value, SystemClock.uptimeMillis())
@@ -382,8 +422,23 @@ object ControllerAdapter {
         wakeTick()
     }
     private fun writeNative(device: String, value: ControllerSample) {
+        val target = syncBindingTarget()
+        if (target == ControllerDisplayBinding.PAUSED) return
         val id = virtualIds.getOrPut(device) {
             device.removePrefix("remote:").toIntOrNull() ?: (32..63).firstOrNull { it !in virtualIds.values } ?: return
+        }
+        if (target != null) {
+            val result = callService(-1) {
+                it.gamepadOnDisplay(id, target, value.buttons, value.lx, value.ly, value.rx, value.ry, value.lt, value.rt)
+            }
+            val now = SystemClock.uptimeMillis()
+            if (result == 0 && now < pendingPads.getOrPut(device) { now + 1500 }) return
+            pendingPads.remove(device)
+            if (result != 1) {
+                setMode(device, ControllerMode.NAVIGATION)
+                report("系统未能将原生游戏手柄绑定到虚拟屏，已切回仅控制虚拟屏的导航模式")
+            }
+            return
         }
         val ok = try { service?.gamepad(id, value.buttons, value.lx, value.ly, value.rx, value.ry, value.lt, value.rt) == true } catch (_: Exception) { false }
         if (!ok) {
@@ -398,7 +453,10 @@ object ControllerAdapter {
         cancelGesture(); cancelWheel(); ControllerNavigationService.hideFocus()
         releaseMouse(device)
         if (_status.value.devices.any { it.id == device && it.kind == "remote" } && mode == ControllerMode.NATIVE) return
-        if (mode != ControllerMode.NATIVE) virtualIds.remove(device)?.let { id -> callService(Unit) { it.releaseGamepad(id) } }
+        if (mode != ControllerMode.NATIVE) {
+            pendingPads.remove(device)
+            virtualIds.remove(device)?.let { id -> callService(Unit) { it.releaseGamepad(id) } }
+        }
         if (!device.startsWith("remote:")) {
             if (!callService(false) { it.grab(device, true) }) { report("模式未切换：设备输入接管失败"); return }
             acquired.add(device)
@@ -435,6 +493,10 @@ object ControllerAdapter {
         if (action == ControllerAction.HOME) reducers.keys.toList().forEach { setMode(it, ControllerMode.NAVIGATION) }
         val runtime = SunshineRuntimeManager.getInstance()
         val state = runtime.virtualScreenState.value
+        val pinned = syncBindingTarget()
+        if (pinned == ControllerDisplayBinding.PAUSED) return
+        val target = pinned ?: runtime.sourceDisplayId
+        val stillValid = { bindingTarget(runtime) == pinned }
         val code = when (action) {
             ControllerAction.CONFIRM -> KeyEvent.KEYCODE_DPAD_CENTER; ControllerAction.BACK -> KeyEvent.KEYCODE_BACK
             ControllerAction.HOME -> KeyEvent.KEYCODE_HOME; ControllerAction.RECENTS -> KeyEvent.KEYCODE_APP_SWITCH
@@ -445,9 +507,18 @@ object ControllerAdapter {
         }
         if (code != null) {
             if (state.active && state.mode == "desktop" && !state.systemDexMirror && action in listOf(ControllerAction.HOME, ControllerAction.RECENTS)) {
-                scope.launch { runtime.virtualDesktopAction(if (action == ControllerAction.HOME) "home" else "tasks") }
+                scope.launch { if (stillValid()) runtime.virtualDesktopAction(if (action == ControllerAction.HOME) "home" else "tasks") }
             } else {
-                val fallback = { runtime.handleKeyboardEvent(code, true, 0); runtime.handleKeyboardEvent(code, false, 0) }
+                val fallback: () -> Unit = {
+                    if (pinned != null) {
+                        handler.post {
+                            if (stillValid()) callService(false) { it.keyOnDisplay(code, pinned) }
+                        }
+                    } else if (stillValid()) {
+                        runtime.handleKeyboardEvent(code, true, 0)
+                        runtime.handleKeyboardEvent(code, false, 0)
+                    }
+                }
                 val navigation = when (action) {
                     ControllerAction.CONFIRM -> "confirm"; ControllerAction.UP -> "up"; ControllerAction.DOWN -> "down"
                     ControllerAction.LEFT -> "left"; ControllerAction.RIGHT -> "right"
@@ -458,23 +529,29 @@ object ControllerAdapter {
                     ControllerAction.HOME -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
                     ControllerAction.RECENTS -> android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS; else -> null
                 }
-                if (navigation != null) ControllerNavigationService.navigate(navigation, runtime.sourceDisplayId, fallback)
-                else if (global != null) ControllerNavigationService.global(global, runtime.sourceDisplayId, fallback)
+                if (navigation != null) ControllerNavigationService.navigate(navigation, target, fallback, stillValid)
+                else if (global != null && pinned == null) ControllerNavigationService.global(global, target, stillValid, fallback)
                 else fallback()
             }
         } else if (action == ControllerAction.POWER) {
             ControllerNavigationService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG,
-                runtime.sourceDisplayId) {
-                report(if (runtime.sourceDisplayId != 0) "请退出第二屏桌面，在主屏打开系统电源菜单"
+                target, stillValid) {
+                report(if (target != 0) "请退出第二屏桌面，在主屏打开系统电源菜单"
                     else "系统电源菜单需要已连接的无障碍控件导航服务")
             }
         } else if (action == ControllerAction.NOTIFICATIONS) {
-            val applied = try { service?.systemAction("notifications", runtime.sourceDisplayId) == true } catch (_: Exception) { false }
-            if (!applied && state.active && !state.systemDexMirror) scope.launch { runtime.virtualDesktopAction("quick") }
+            val applied = try { service?.systemAction("notifications", target) == true } catch (_: Exception) { false }
+            if (!applied && state.active && !state.systemDexMirror) scope.launch { if (stillValid()) runtime.virtualDesktopAction("quick") }
             else if (!applied) report("当前系统未开放${action.title}，可使用主页键离开应用")
         }
     }
     private fun send(event: MotionEvent, actionButton: Int = 0) {
+        val pinned = bindingTarget()
+        if (pinned != null && currentDisplay != pinned &&
+            event.actionMasked !in listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_BUTTON_RELEASE)) {
+            event.recycle()
+            return
+        }
         val action = event.actionMasked
         val buttons = event.buttonState
         val result = try { service?.motion(event, currentDisplay, actionButton) == true } catch (_: Exception) { false }
@@ -549,6 +626,8 @@ object ControllerAdapter {
         if (wasOpen) refreshMouseCursor()
     }
     private fun updateRadial(device: String, reducer: ControllerReducer, ring: RadialGesture, now: Long) {
+        val pinned = bindingTarget()
+        if (pinned == ControllerDisplayBinding.PAUSED) return
         val allowed = reducer.mode != ControllerMode.NATIVE && captureUntil <= now && (wheelOwner == null || wheelOwner == device)
         val count = if (wheelOwner == device) wheelItems.size else if (reducer.sample.lt >= .6f) 8 else frequentItems.size
         ring.update(reducer.sample, now, allowed, count).forEach { event -> when (event) {
@@ -562,7 +641,7 @@ object ControllerAdapter {
                     RadialItem(it.name, when (it) { ControllerAction.NATIVE -> "游戏原生"; ControllerAction.MOUSE -> "鼠标 / 导航"; else -> it.title }) }
                 val revision = ++wheelRevision
                 trace(device, if (event.kind == RadialKind.APPS) "RT 按下" else "LT 按下", "打开快捷圆环")
-                ControllerNavigationService.showWheel(SunshineRuntimeManager.getInstance().sourceDisplayId,
+                ControllerNavigationService.showWheel(pinned ?: SunshineRuntimeManager.getInstance().sourceDisplayId,
                     if (event.kind == RadialKind.APPS) "常用应用" else "快捷操作", wheelItems,
                     if (event.kind == RadialKind.APPS) _status.value.frequentAppsSource else "左 / 右摇杆选择 · 松开扳机触发") { shown -> handler.post {
                         if (revision == wheelRevision) { wheelVisible = shown; if (!shown) { report("圆环需要系统控件导航服务，请在实验室检查无障碍状态"); cancelWheel() } }
@@ -575,11 +654,11 @@ object ControllerAdapter {
                 if (selected != null) {
                     trace(device, "松开扳机", "触发：${selected.label}")
                     if (selected.component != null) {
-                        val target = SunshineRuntimeManager.getInstance().sourceDisplayId
+                        val target = pinned ?: SunshineRuntimeManager.getInstance().sourceDisplayId
                         val generation = epoch
                         val remote = service
                         scope.launch {
-                            val opened = callService(false, remote) { it.launchApp(selected.component, target) }
+                            val opened = bindingTarget() == pinned && callService(false, remote) { it.launchApp(selected.component, target) }
                             handler.post { if (generation == epoch && wanted && !opened) report("应用未能打开：${selected.label}") }
                         }
                     } else when (val action = ControllerAction.valueOf(selected.id)) {
@@ -590,6 +669,20 @@ object ControllerAdapter {
                 }
             }
         } }
+    }
+    private fun updateInputDisplay(now: Long): Int {
+        val pinned = syncBindingTarget()
+        val display = pinned ?: SunshineRuntimeManager.getInstance().sourceDisplayId
+        if (currentDisplay != display || now >= nextMetrics) {
+            val changedDisplay = currentDisplay != display
+            if (changedDisplay) { cancelGesture(); cancelWheel(); heldMouse.keys.toList().forEach(::releaseMouse); ControllerNavigationService.hideMouseCursor() }
+            currentDisplay = display; nextMetrics = now + 1000
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(display)?.getRealSize(size)
+            if (mouseX <= 0 || mouseX >= size.x || mouseY <= 0 || mouseY >= size.y) { mouseX = size.x / 2f; mouseY = size.y / 2f }
+            if (changedDisplay) refreshMouseCursor()
+        }
+        return display
     }
     private fun wakeTick() { handler.removeCallbacks(tick); handler.post(tick) }
     private val tick = object : Runnable {
@@ -603,17 +696,10 @@ object ControllerAdapter {
                     report("Shizuku 输入服务启动超时；请打开授权管理器，取消其休眠或后台限制，返回后自动重试")
                 }
                 if (service == null && !binding) connect()
-                val display = SunshineRuntimeManager.getInstance().sourceDisplayId
-                if (currentDisplay != display || now >= nextMetrics) {
-                    val changedDisplay = currentDisplay != display
-                    if (changedDisplay) { cancelGesture(); cancelWheel(); heldMouse.keys.toList().forEach(::releaseMouse); ControllerNavigationService.hideMouseCursor() }
-                    currentDisplay = display; nextMetrics = now + 1000
-                    @Suppress("DEPRECATION")
-                    (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(display)?.getRealSize(size)
-                    if (mouseX <= 0 || mouseX >= size.x || mouseY <= 0 || mouseY >= size.y) { mouseX = size.x / 2f; mouseY = size.y / 2f }
-                    if (changedDisplay) refreshMouseCursor()
-                }
+                val display = updateInputDisplay(now)
+                pendingPads.keys.toList().forEach { device -> reducers[device]?.let { writeNative(device, it.nativeSample()) } }
                 reducers.toMap().forEach { (device, reducer) ->
+                    if (display == ControllerDisplayBinding.PAUSED) return@forEach
                     val ring = radial.getOrPut(device) { RadialGesture() }
                     updateRadial(device, reducer, ring, now)
                     reducer.tick(now).filter { it == "ESCAPE" || !ring.capturesSticks && !reducer.sticksSuspended }.forEach { token(device, it) }
@@ -634,7 +720,7 @@ object ControllerAdapter {
                     } else if (gestureOwner == device) { touch(MotionEvent.ACTION_UP); gestureOwner = null }
                 }
             } catch (error: Exception) { report("输入服务暂不可用：${error.message}"); disconnect() }
-            if (wanted) handler.postDelayed(this, if (reducers.any { (id, reducer) -> radial[id]?.capturesSticks != true && reducer.needsTick() } || radial.values.any { it.pending }) 16 else 1000)
+            if (wanted) handler.postDelayed(this, if (pendingPads.isNotEmpty()) 32 else if (reducers.any { (id, reducer) -> radial[id]?.capturesSticks != true && reducer.needsTick() } || radial.values.any { it.pending }) 16 else 1000)
         }
     }
 }

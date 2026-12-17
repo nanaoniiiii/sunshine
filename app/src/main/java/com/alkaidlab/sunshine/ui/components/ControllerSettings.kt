@@ -25,6 +25,7 @@ fun ControllerSettings(onTest: () -> Unit) {
     val captured by ControllerAdapter.captured.collectAsState()
     val revision by ControllerAdapter.settingsRevision.collectAsState()
     val enabled = remember(revision) { ControllerAdapter.enabled() }
+    val bindDisplay = remember(revision) { ControllerAdapter.bindToVirtualDisplay() }
     val bindings = remember(revision) { ControllerAdapter.bindings() }
     var selected by remember { mutableStateOf<String?>(null) }
     var recording by remember { mutableStateOf(false) }
@@ -38,6 +39,9 @@ fun ControllerSettings(onTest: () -> Unit) {
             ControllerAdapter.setEnabled(next)
         }
         if (!enabled) return@SectionCard
+        SettingSwitch("手柄和遥控器锁定虚拟屏",
+            "独立虚拟屏开启时，只控制虚拟屏。点按手机主屏不会切走，退出虚拟屏后恢复原有行为。",
+            bindDisplay, true, ControllerAdapter::setBindToVirtualDisplay)
         Text(status.detail, color = TextSecondary)
         FilledTonalButton(onClick = onTest) { Text("打开手柄测试页面") }
         Text(if (status.systemNavigation) "系统控件层级导航已连接" else "系统控件层级导航未连接", color = TextSecondary)

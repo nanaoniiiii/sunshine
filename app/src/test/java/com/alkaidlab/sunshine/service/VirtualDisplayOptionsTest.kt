@@ -6,7 +6,7 @@ import org.junit.Test
 class VirtualDisplayOptionsTest {
     private val values = mapOf("SUPPORTS_TOUCH" to 64, "DESTROY_CONTENT_ON_REMOVAL" to 256,
         "TRUSTED" to 1024, "OWN_DISPLAY_GROUP" to 2048, "ALWAYS_UNLOCKED" to 4096,
-        "SHOULD_SHOW_SYSTEM_DECORATIONS" to 512)
+        "SHOULD_SHOW_SYSTEM_DECORATIONS" to 512, "OWN_FOCUS" to (1 shl 20))
     private fun select(permissions: Set<String>, sdk: Int = 33, missing: Set<String> = emptySet()) =
         VirtualDisplayOptions.select(11, sdk, { name ->
             val key = name.removePrefix("VIRTUAL_DISPLAY_FLAG_")
@@ -15,9 +15,15 @@ class VirtualDisplayOptionsTest {
 
     @Test fun capableShellRetainsAllExistingCapabilities() {
         val result = select(setOf("ADD_TRUSTED_DISPLAY", "ADD_ALWAYS_UNLOCKED_DISPLAY", "INTERNAL_SYSTEM_WINDOW"))
-        assertEquals(8011, result.flags)
+        assertEquals(8011 or (1 shl 20), result.flags)
         assertTrue(result.trusted && result.unlocked && result.decorations)
     }
+    @Test fun devicesWithoutIndependentFocusFlagStillUseTheExistingTrustFlags() {
+        val result = select(setOf("ADD_TRUSTED_DISPLAY"), missing = setOf("OWN_FOCUS"))
+        assertEquals(3403, result.flags)
+        assertTrue(result.trusted)
+    }
+
     @Test fun unprivilegedFieldsDoNotPreventOrdinaryDisplayCreation() {
         val result = select(emptySet())
         assertEquals(331, result.flags)
@@ -33,11 +39,11 @@ class VirtualDisplayOptionsTest {
         val trustedOnly = select(setOf("ADD_TRUSTED_DISPLAY"))
         assertTrue(trustedOnly.trusted)
         assertFalse(trustedOnly.unlocked)
-        assertEquals(3403, trustedOnly.flags)
+        assertEquals(3403 or (1 shl 20), trustedOnly.flags)
     }
     @Test fun decorationsRemainIndependentFromAlwaysUnlocked() {
         val result = select(setOf("ADD_TRUSTED_DISPLAY", "INTERNAL_SYSTEM_WINDOW"))
-        assertEquals(3915, result.flags)
+        assertEquals(3915 or (1 shl 20), result.flags)
         assertTrue(result.decorations)
         assertFalse(result.unlocked)
     }
