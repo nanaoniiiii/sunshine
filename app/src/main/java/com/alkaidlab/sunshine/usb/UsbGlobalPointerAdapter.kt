@@ -1,5 +1,7 @@
 package com.alkaidlab.sunshine.usb
 
+import com.alkaidlab.sunshine.i18n.tr
+
 import android.content.*
 import android.hardware.display.DisplayManager
 import android.os.*
@@ -27,7 +29,7 @@ object UsbGlobalPointerAdapter {
     private var remote: IUsbPointerService?=null
     private var args: Shizuku.UserServiceArgs?=null
     private var connection: ServiceConnection?=null
-    val status=MutableStateFlow("USB 全局触控板关闭")
+    val status=MutableStateFlow(tr("USB 全局触控板关闭", "Global USB touchpad off"))
     fun start(context: Context) { handler.post {
         app=context.applicationContext
         wanted=enabled()
@@ -36,9 +38,9 @@ object UsbGlobalPointerAdapter {
     fun changed(context: Context) { handler.post {
         app=context.applicationContext;wanted=enabled()
         handler.removeCallbacks(tick)
-        if(wanted) handler.post(tick) else {disconnect();status.value="USB 全局触控板关闭"}
+        if(wanted) handler.post(tick) else {disconnect();status.value=tr("USB 全局触控板关闭", "Global USB touchpad off")}
     } }
-    fun stop() {handler.post{wanted=false;handler.removeCallbacks(tick);disconnect();status.value="USB 全局触控板关闭"}}
+    fun stop() {handler.post{wanted=false;handler.removeCallbacks(tick);disconnect();status.value=tr("USB 全局触控板关闭", "Global USB touchpad off")}}
     private fun enabled()=UsbManagementConsent.isEnabled(app)
     private fun identities():IntArray = app?.let {UsbDapProbe.manager(it)?.deviceList?.values?.map { d ->
         ((d.vendorId and 0xffff) shl 16) or (d.productId and 0xffff)
@@ -51,7 +53,7 @@ object UsbGlobalPointerAdapter {
             val svc=remote
             if(svc!=null) try {
                 svc.configure(identities(),rotation())
-                val info=svc.status();status.value="USB 全局触控板："+info
+                val info=svc.status();status.value=tr("USB 全局触控板：", "Global USB touchpad: ")+info
             } catch(_:Exception){disconnect()}
             else connect()
             if(wanted)handler.postDelayed(this,750)
@@ -60,7 +62,7 @@ object UsbGlobalPointerAdapter {
     private fun connect(){
         val context=app?:return
         if(binding||preparing||remote!=null||!wanted)return
-        if(!PrivilegedShell.available()){status.value="USB 全局触控板等待 Shizuku 授权";return}
+        if(!PrivilegedShell.available()){status.value=tr("USB 全局触控板等待 Shizuku 授权", "Global USB touchpad waiting for Shizuku authorization");return}
         preparing=true;val gen=epoch
         scope.launch {try{ShizukuServiceBootstrap.prepare(context)}finally{handler.post {
             if(gen==epoch){preparing=false;if(wanted&&enabled()&&PrivilegedShell.available())bind(context)}

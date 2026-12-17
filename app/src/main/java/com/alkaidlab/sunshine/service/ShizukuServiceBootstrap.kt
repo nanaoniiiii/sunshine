@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import android.os.IBinder
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +37,7 @@ object ShizukuServiceBootstrap {
                 val manager = ManagerBootstrapPolicy.activeManager(classPath, installed)
                 managerPackage = manager
                 if (manager == null) {
-                    SunshineLogManager.log("SHIZUKU_PREPARE", "当前管理器未能精确识别，保留正常服务绑定")
+                    SunshineLogManager.log("SHIZUKU_PREPARE", tr("当前管理器未能精确识别，保留正常服务绑定", "Could not identify the manager. Using the normal service binding."))
                     return@withLock
                 }
                 val changed = mutableListOf<String>()
@@ -56,10 +57,10 @@ object ShizukuServiceBootstrap {
                     }
                 }
                 val exempt = whitelist?.let { ManagerBootstrapPolicy.whitelisted(it, manager) } ?: false
-                SunshineLogManager.log("SHIZUKU_PREPARE", "管理器 $manager：后台准备完成，电池豁免=$exempt，解除后台限制=${changed.joinToString().ifEmpty { "无需修改" }}")
+                SunshineLogManager.log("SHIZUKU_PREPARE", tr("管理器 $manager：后台准备完成，电池豁免=$exempt，解除后台限制=${changed.joinToString().ifEmpty { "无需修改" }}", "Manager $manager: background setup complete; battery exemption=$exempt; background restrictions lifted=${changed.joinToString().ifEmpty { "no changes needed" }}"))
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                SunshineLogManager.log("SHIZUKU_PREPARE", "后台准备未完成：${error.javaClass.simpleName}；继续尝试服务绑定")
+                SunshineLogManager.log("SHIZUKU_PREPARE", tr("后台准备未完成：${error.javaClass.simpleName}；继续尝试服务绑定", "Background setup did not finish: ${error.javaClass.simpleName}. Continuing to bind the service."))
             } finally {
                 // A failed preparation must not create an immediate handler retry loop.
                 // A real bind timeout invalidates this attempt for the next retry.

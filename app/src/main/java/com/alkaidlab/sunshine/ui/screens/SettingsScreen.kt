@@ -1,5 +1,9 @@
 package com.alkaidlab.sunshine.ui.screens
 
+import com.alkaidlab.sunshine.i18n.tr
+import com.alkaidlab.sunshine.i18n.AppLanguage
+import com.alkaidlab.sunshine.i18n.SunshineLanguage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +36,14 @@ import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
 fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, onFollowSystemTheme: () -> Unit = {},
     onOpenFaq: () -> Unit = {}, onOpenExperimental: () -> Unit = {},
     experimentalUnlocked: Boolean = false, onVersionTap: () -> Unit = {}) {
+    val context = LocalContext.current
+    val language by SunshineLanguage.state.collectAsState()
+    var languageMenu by remember { mutableStateOf(false) }
+    fun languageName(option: AppLanguage): String = when (option) {
+        AppLanguage.SYSTEM -> tr("跟随系统", "System default")
+        AppLanguage.CHINESE -> "简体中文"
+        AppLanguage.ENGLISH -> "English"
+    }
     val config by viewModel.config.collectAsState()
     val draft by viewModel.settingsDraft.collectAsState()
     val saving by viewModel.configSaving.collectAsState()
@@ -64,121 +76,138 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
         }) {
         LazyColumn(Modifier.weight(1f), contentPadding = PagePadding,
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            item { PageHeader("设置", "调整画面、编码器与连接策略") }
-            item { SectionCard("服务与启动", Icons.Default.PowerSettingsNew) {
-                SettingSwitch("开机即连", "开机首次解锁后自动运行服务并准备录屏，无需打开 Sunshine 主页", startup.instantConnect, !startupSaving) {
+            item { PageHeader(tr("设置", "Settings"), tr("调整画面、编码器与连接策略", "Manage video, encoders, and connections")) }
+            item { SectionCard(tr("语言", "Language"), Icons.Default.Language) {
+                Box {
+                    OutlinedButton(onClick = { languageMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(languageName(language.choice), modifier = Modifier.weight(1f))
+                        Icon(Icons.Default.ExpandMore, contentDescription = tr("选择语言", "Choose language"))
+                    }
+                    DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
+                        AppLanguage.entries.forEach { option ->
+                            DropdownMenuItem(text = { Text(languageName(option)) }, onClick = {
+                                languageMenu = false
+                                if (SunshineLanguage.select(context, option))
+                                    (context as? android.app.Activity)?.recreate()
+                            })
+                        }
+                    }
+                }
+            } }
+            item { SectionCard(tr("服务与启动", "Service and startup"), Icons.Default.PowerSettingsNew) {
+                SettingSwitch(tr("开机即连", "Start at boot"), tr("开机首次解锁后自动运行服务并准备录屏，无需打开 Sunshine 主页", "Start the service and prepare screen capture after the first unlock. No need to open Sunshine."), startup.instantConnect, !startupSaving) {
                     viewModel.setInstantConnect(it)
                 }
-                if (startupSaving) Text("正在保存并准备后台授权…", color = TextSecondary)
+                if (startupSaving) Text(tr("正在保存并准备后台授权…", "Saving and preparing background permissions…"), color = TextSecondary)
                 if (startupError != null) Text(startupError.orEmpty(), color = AccentRed)
                 if (startup.instantConnect) {
                     Text(captureStatus, color = PrimaryCyan, style = MaterialTheme.typography.bodyMedium)
-                    Text("录屏失效时按串流请求恢复；其他投屏工具使用期间等待，结束后重新准备。", color = TextSecondary,
+                    Text(tr("录屏失效时按串流请求恢复；其他投屏工具使用期间等待，结束后重新准备。", "Recover screen capture on the next stream request. If another app is casting, wait until it stops."), color = TextSecondary,
                         style = MaterialTheme.typography.bodyMedium)
                 }
-                SettingSwitch("服务常驻与异常恢复", "保留运行通知，服务被系统回收后自动重建；主动停止服务时不自行重开",
+                SettingSwitch(tr("服务常驻与异常恢复", "Keep service running"), tr("保留运行通知，服务被系统回收后自动重建；主动停止服务时不自行重开", "Keep the service notification and restart if Android stops the service. Manually stopping it disables recovery."),
                     startup.keepAlive, !startupSaving && !startup.instantConnect) { viewModel.setServiceStartup(keepAlive = it) }
-                Text("开机即连包含服务常驻。首次启用需完成后台录屏与悬浮窗授权；每次录屏都向系统申请新会话，新版 Android 或厂商系统可能仍需确认。小米等设备还需允许自启动及后台运行。远程操作仍需 Shizuku 可用。",
+                Text(tr("开机即连包含服务常驻。首次启用需完成后台录屏与悬浮窗授权；每次录屏都向系统申请新会话，新版 Android 或厂商系统可能仍需确认。小米等设备还需允许自启动及后台运行。远程操作仍需 Shizuku 可用。", "Start at boot also keeps the service running. Grant background screen capture and overlay permissions on first use. Android may require consent again for a new capture session. On Xiaomi and some other devices, allow autostart and background activity. Remote input still requires Shizuku."),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
             } }
-            if (saveError != null) item { SectionCard("设置未保存", Icons.Default.ErrorOutline) {
+            if (saveError != null) item { SectionCard(tr("设置未保存", "Settings not saved"), Icons.Default.ErrorOutline) {
                 Text(saveError.orEmpty(), color = AccentRed, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = { viewModel.retrySettingsSave() }, enabled = !saving) { Text("重试") }
+                TextButton(onClick = { viewModel.retrySettingsSave() }, enabled = !saving) { Text(tr("重试", "Retry")) }
             } }
             if (current == null) item { SectionCard {
-                Text("正在读取设备设置…", color = TextSecondary)
-                TextButton(onClick = { viewModel.fetchAll() }) { Text("重新读取") }
+                Text(tr("正在读取设备设置…", "Loading device settings…"), color = TextSecondary)
+                TextButton(onClick = { viewModel.fetchAll() }) { Text(tr("重新读取", "Reload")) }
             } } else {
-                item { SectionCard("视频编码", Icons.Default.Memory) {
-                    EncoderChoice("H.264 编码器", current["encoder_h264"], config?.encoderOptions.orEmpty().filter { it.mime == "video/avc" }, true) { edit("encoder_h264", it) }
-                    EncoderChoice("H.265 / HEVC 编码器", current["encoder_hevc"], config?.encoderOptions.orEmpty().filter { it.mime == "video/hevc" }, true) { edit("encoder_hevc", it) }
-                    Text("自动：优先使用系统默认编码器，启动失败后尝试其他编码器。指定编码器失败时提示切换。",
+                item { SectionCard(tr("视频编码", "Video encoding"), Icons.Default.Memory) {
+                    EncoderChoice(tr("H.264 编码器", "H.264 encoder"), current["encoder_h264"], config?.encoderOptions.orEmpty().filter { it.mime == "video/avc" }, true) { edit("encoder_h264", it) }
+                    EncoderChoice(tr("H.265 / HEVC 编码器", "H.265 / HEVC encoder"), current["encoder_hevc"], config?.encoderOptions.orEmpty().filter { it.mime == "video/hevc" }, true) { edit("encoder_hevc", it) }
+                    Text(tr("自动：优先使用系统默认编码器，启动失败后尝试其他编码器。指定编码器失败时提示切换。", "Auto uses the system default encoder first and tries others if it fails. If a manually selected encoder fails, Sunshine prompts you to switch."),
                         style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    SettingSwitch("允许 HEVC", "客户端可以请求 H.265 编码", current["hevc_mode"] != "disabled") { edit("hevc_mode", if (it) "enabled" else "disabled") }
+                    SettingSwitch(tr("允许 HEVC", "Allow HEVC"), tr("客户端可以请求 H.265 编码", "Allow clients to request H.265 encoding"), current["hevc_mode"] != "disabled") { edit("hevc_mode", if (it) "enabled" else "disabled") }
                 } }
-                item { SectionCard("画面与流畅度", Icons.Default.SlowMotionVideo) {
-                    number("帧率上限", "FPS · 15–240", "max_stream_fps")
-                    Text("分辨率与画面比例在首页“串流状态”右侧选择：默认跟随主机当前尺寸；全屏按 Moonlight 请求调整。选择会长期保存，串流中也可切换。",
+                item { SectionCard(tr("画面与流畅度", "Display and frame rate"), Icons.Default.SlowMotionVideo) {
+                    number(tr("帧率上限", "Frame rate limit"), "FPS · 15–240", "max_stream_fps")
+                    Text(tr("分辨率与画面比例在首页“串流状态”右侧选择：默认跟随主机当前尺寸；全屏按 Moonlight 请求调整。选择会长期保存，串流中也可切换。", "Choose Default or Fullscreen on the Home screen under Streaming status. Default follows the host display; Fullscreen follows the Moonlight request. This setting is saved and can be changed during a stream."),
                         style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    SettingSwitch("静态画面持续补帧", "关闭可减少静止画面的送帧；遇到停顿时请开启", current.checked("repeat_frames"), true) { edit("repeat_frames", it.toString()) }
+                    SettingSwitch(tr("静态画面持续补帧", "Repeat frames on static content"), tr("关闭可减少静止画面的送帧；遇到停顿时请开启", "Turn off to send fewer frames for static content. Turn on if playback stutters."), current.checked("repeat_frames"), true) { edit("repeat_frames", it.toString()) }
                 } }
-                item { SectionCard("虚拟屏", Icons.Default.DesktopWindows) {
+                item { SectionCard(tr("虚拟屏", "Virtual display"), Icons.Default.DesktopWindows) {
                     val mode = current["virtual_screen_mode"]
-                    SettingSwitch("第二屏桌面模式", "默认关闭：开启虚拟屏只关闭手机面板，继续显示主机内容；打开此项才使用独立桌面", mode == "desktop", true) {
+                    SettingSwitch(tr("第二屏桌面模式", "Independent desktop"), tr("默认关闭：开启虚拟屏只关闭手机面板，继续显示主机内容；打开此项才使用独立桌面", "Off by default. The phone panel turns off while streaming the host display. Turn this option on to use a separate desktop."), mode == "desktop", true) {
                         edit("virtual_screen_mode", if (it) "desktop" else "screen_off")
                     }
                     if (mode == "desktop") {
                         val systemDesktop = current["virtual_screen_desktop"] == "system"
                         Column(Modifier.fillMaxWidth().padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("桌面模式选项", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                            Text(tr("桌面模式选项", "Desktop mode"), style = MaterialTheme.typography.labelLarge, color = TextSecondary)
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 RadioButton(selected = !systemDesktop, onClick = { edit("virtual_screen_desktop", "sunshine") })
-                                Text("全屏 Sunshine 桌面（默认）")
+                                Text(tr("全屏 Sunshine 桌面（默认）", "Fullscreen Sunshine desktop (default)"))
                             }
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 RadioButton(selected = systemDesktop, onClick = { edit("virtual_screen_desktop", "system") })
-                                Text("设备自带桌面（DeX 等）")
+                                Text(tr("设备自带桌面（DeX 等）", "Device desktop (DeX and others)"))
                             }
-                            Text(if (systemDesktop) "使用三星 DeX 或本机提供的系统次级桌面，保留系统主页和任务栏。设备必须提供对应能力。"
-                                else "Sunshine 临时作为虚拟屏主页，返回和主页键不会退出。“退出桌面”返回手机主屏，保留虚拟屏与全屏息屏串流。",
+                            Text(if (systemDesktop) tr("使用三星 DeX 或本机提供的系统次级桌面，保留系统主页和任务栏。设备必须提供对应能力。", "Use Samsung DeX or your device's secondary desktop, with its home screen and taskbar. Requires device support.")
+                                else tr("Sunshine 临时作为虚拟屏主页，返回和主页键不会退出。“退出桌面”返回手机主屏，保留虚拟屏与全屏息屏串流。", "Sunshine acts as the virtual display's home screen. Back and Home won't exit it. Use Exit desktop to return to the phone display and continue streaming with the panel off."),
                                 color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
-                            number("虚拟屏显示密度", "DPI · 120–640", "virtual_screen_density")
+                            number(tr("虚拟屏显示密度", "Virtual display density"), "DPI · 120–640", "virtual_screen_density")
                         }
-                    } else Text("主屏息屏串流：Moonlight 显示手机原有主页与应用，只关闭手机物理屏幕面板。", color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
-                    Text("配置在下次点击首页“开启虚拟屏”时应用。第二屏按 Moonlight 请求的分辨率创建；最后一个连接结束时恢复显示。", color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    } else Text(tr("主屏息屏串流：Moonlight 显示手机原有主页与应用，只关闭手机物理屏幕面板。", "Screen-off streaming shows the phone's home screen and apps in Moonlight while turning off only the physical panel."), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(tr("配置在下次点击首页“开启虚拟屏”时应用。第二屏按 Moonlight 请求的分辨率创建；最后一个连接结束时恢复显示。", "Changes apply the next time you start the virtual display. It uses the resolution requested by Moonlight. The display is restored after the last client disconnects."), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
                 } }
-                item { SectionCard("码率与缓冲", Icons.Default.Speed) {
-                    number("最小码率", "Kbps · 1000–150000", "min_bitrate")
-                    number("最大码率", "Kbps · 1000–150000", "max_bitrate")
-                    number("音频缓冲", "ms · 20–100", "audio_buffer_ms")
-                    SettingSwitch("Wi-Fi 低延迟模式", "连接期间请求低延迟模式，可能增加耗电", current.checked("wifi_low_latency"), true) { edit("wifi_low_latency", it.toString()) }
+                item { SectionCard(tr("码率与缓冲", "Bitrate and buffering"), Icons.Default.Speed) {
+                    number(tr("最小码率", "Minimum bitrate"), "Kbps · 1000–150000", "min_bitrate")
+                    number(tr("最大码率", "Maximum bitrate"), "Kbps · 1000–150000", "max_bitrate")
+                    number(tr("音频缓冲", "Audio buffer"), "ms · 20–100", "audio_buffer_ms")
+                    SettingSwitch(tr("Wi-Fi 低延迟模式", "Low-latency Wi-Fi"), tr("连接期间请求低延迟模式，可能增加耗电", "Request low latency while connected. May increase power use."), current.checked("wifi_low_latency"), true) { edit("wifi_low_latency", it.toString()) }
                 } }
-                item { SectionCard("网络与服务", Icons.Default.SettingsEthernet) {
-                    SettingSwitch("IPv4 + IPv6 双栈", "允许通过可达的 IPv6 地址连接", current["address_family"] == "both", true) { edit("address_family", if (it) "both" else "ipv4") }
+                item { SectionCard(tr("网络与服务", "Network and service"), Icons.Default.SettingsEthernet) {
+                    SettingSwitch(tr("IPv4 + IPv6 双栈", "IPv4 and IPv6 dual stack"), tr("允许通过可达的 IPv6 地址连接", "Allow incoming connections over reachable IPv6 addresses"), current["address_family"] == "both", true) { edit("address_family", if (it) "both" else "ipv4") }
                     TextButton(onClick = { advanced = !advanced }, contentPadding = PaddingValues(0.dp)) {
-                        Text(if (advanced) "收起高级选项" else "高级选项")
+                        Text(if (advanced) tr("收起高级选项", "Hide advanced options") else tr("高级选项", "Advanced options"))
                         Icon(if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
                     }
                     if (advanced) {
-                        number("串流端口", "更改后需要重启服务", "port")
-                        number("管理端口", "更改后需要重启服务", "web_port")
+                        number(tr("串流端口", "Streaming port"), tr("更改后需要重启服务", "Requires a service restart"), "port")
+                        number(tr("管理端口", "Management port"), tr("更改后需要重启服务", "Requires a service restart"), "web_port")
                         OutlinedButton(onClick = { restart = true }, enabled = !saving, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Icon(Icons.Default.RestartAlt, null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp)); Text("重启服务")
+                            Spacer(Modifier.width(8.dp)); Text(tr("重启服务", "Restart service"))
                         }
                     }
                 } }
-                item { SectionCard("外观", Icons.Default.Palette) {
-                    TextButton(onClick = onFollowSystemTheme) { Text("恢复跟随系统外观") }
+                item { SectionCard(tr("外观", "Appearance"), Icons.Default.Palette) {
+                    TextButton(onClick = onFollowSystemTheme) { Text(tr("恢复跟随系统外观", "Follow system theme")) }
                 } }
             }
-                item { SectionCard("维护", Icons.Default.Build) {
+                item { SectionCard(tr("维护", "Maintenance"), Icons.Default.Build) {
                     TextButton(onClick = onOpenFaq, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.HelpOutline, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp)); Text("常见问题", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                        Spacer(Modifier.width(12.dp)); Text(tr("常见问题", "FAQ"), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
                         Icon(Icons.Default.ChevronRight, null)
                     }
                     TextButton(onClick = onOpenLogs, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Terminal, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp)); Text("运行日志", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                        Spacer(Modifier.width(12.dp)); Text(tr("运行日志", "Logs"), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
                         Icon(Icons.Default.ChevronRight, null)
                     }
                 } }
                 item { AboutSection(onVersionTap) }
                 item { AppUpdateCard() }
-                if (experimentalUnlocked) item { SectionCard("实验性功能", Icons.Default.Science) {
+                if (experimentalUnlocked) item { SectionCard(tr("实验性功能", "Experimental features"), Icons.Default.Science) {
                     TextButton(onClick = onOpenExperimental, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Science, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp)); Text("实验性功能", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                        Spacer(Modifier.width(12.dp)); Text(tr("实验性功能", "Experimental features"), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
                         Icon(Icons.Default.ChevronRight, null)
                     }
                 } }
         }
     }
-    if (restart) AlertDialog(onDismissRequest = { restart = false }, title = { Text("重启 Sunshine 服务？") },
-        text = { Text("正在连接的客户端会断开。重启后应用当前设置。") },
-        confirmButton = { TextButton(onClick = { viewModel.restartServer(); restart = false }) { Text("重启") } },
-        dismissButton = { TextButton(onClick = { restart = false }) { Text("取消") } })
+    if (restart) AlertDialog(onDismissRequest = { restart = false }, title = { Text(tr("重启 Sunshine 服务？", "Restart the Sunshine service?")) },
+        text = { Text(tr("正在连接的客户端会断开。重启后应用当前设置。", "Connected clients will disconnect. Current settings take effect after the restart.")) },
+        confirmButton = { TextButton(onClick = { viewModel.restartServer(); restart = false }) { Text(tr("重启", "Restart")) } },
+        dismissButton = { TextButton(onClick = { restart = false }) { Text(tr("取消", "Cancel")) } })
 }
 
 @Composable
@@ -210,20 +239,20 @@ private fun EncoderChoice(label: String, selected: String, options: List<Encoder
         Box(Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = { expanded = true }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
-                Text(if (selected == "auto") "自动 · 系统默认优先" else selected, modifier = Modifier.weight(1f),
+                Text(if (selected == "auto") tr("自动 · 系统默认优先", "Auto · Prefer system default") else selected, modifier = Modifier.weight(1f),
                     color = if (enabled) TextPrimary else TextSecondary, style = MaterialTheme.typography.bodyMedium)
                 Icon(Icons.Default.ExpandMore, null)
             }
             DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.widthIn(max = 360.dp)) {
-                DropdownMenuItem(text = { Text("自动 · 系统默认优先") }, onClick = { onSelect("auto"); expanded = false })
+                DropdownMenuItem(text = { Text(tr("自动 · 系统默认优先", "Auto · Prefer system default")) }, onClick = { onSelect("auto"); expanded = false })
                 options.distinctBy { it.name }.forEach { option ->
                     DropdownMenuItem(text = { Column { Text(option.name, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (option.hardware) "硬件编码器" else "软件编码器", color = TextSecondary, style = MaterialTheme.typography.bodySmall) } },
+                        Text(if (option.hardware) tr("硬件编码器", "Hardware encoder") else tr("软件编码器", "Software encoder"), color = TextSecondary, style = MaterialTheme.typography.bodySmall) } },
                         onClick = { onSelect(option.name); expanded = false })
                 }
             }
         }
         if (selected != "auto" && options.none { it.name == selected })
-            Text("此设备未列出该编码器，请切换选项。", color = AccentOrange, style = MaterialTheme.typography.bodyMedium)
+            Text(tr("此设备未列出该编码器，请切换选项。", "This encoder is not listed on this device. Choose another option."), color = AccentOrange, style = MaterialTheme.typography.bodyMedium)
     }
 }

@@ -1,5 +1,7 @@
 package com.alkaidlab.sunshine.controller
 
+import com.alkaidlab.sunshine.i18n.tr
+
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.content.Context
@@ -27,7 +29,7 @@ class ControllerNavigationService : AccessibilityService() {
         fun navigate(command: String, displayId: Int, fallback: () -> Unit, stillValid: () -> Boolean = { true }) { main.post {
             if (!stillValid()) return@post
             val applied = try { instance?.move(command, displayId) == true } catch (error: Exception) {
-                ControllerAdapter.navigationOutcome("", "控件导航未能完成：${error.javaClass.simpleName}")
+                ControllerAdapter.navigationOutcome("", tr("控件导航未能完成：${error.javaClass.simpleName}", "UI navigation failed: ${error.javaClass.simpleName}"))
                 android.util.Log.w("SunshineNavigation", "Navigation failed", error)
                 false
             }
@@ -92,16 +94,16 @@ class ControllerNavigationService : AccessibilityService() {
         }
         walk(root)
         try {
-            if (candidates.isEmpty()) { ControllerAdapter.navigationOutcome("", "当前界面没有可选择控件，可切换鼠标模式"); return false }
+            if (candidates.isEmpty()) { ControllerAdapter.navigationOutcome("", tr("当前界面没有可选择控件，可切换鼠标模式", "No selectable controls. Try mouse mode.")); return false }
             val current = if (cursorWindow == window.id && cursor != null) candidates.minByOrNull { distance(it.bounds, cursor!!) }
                 else candidates.firstOrNull { it.node.isFocused } ?: candidates.firstOrNull { it.node.isSelected } ?: candidates.first()
             current ?: return false
-            fun label(candidate: Candidate): String = if (candidate.node.isPassword) "密码输入框" else (candidate.node.text ?: candidate.node.contentDescription ?: candidate.node.className ?: "控件").toString().take(60)
+            fun label(candidate: Candidate): String = if (candidate.node.isPassword) tr("密码输入框", "Password field") else (candidate.node.text ?: candidate.node.contentDescription ?: candidate.node.className ?: tr("控件", "Control")).toString().take(60)
             if (command == "confirm") {
                 cursor = Rect(current.bounds); cursorWindow = window.id; showFocus(displayId, current.bounds)
                 val clicked = current.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 if (!clicked) current.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                ControllerAdapter.navigationOutcome(label(current), if (clicked) "已触发控件点击" else "交给系统确定键")
+                ControllerAdapter.navigationOutcome(label(current), if (clicked) tr("已触发控件点击", "Clicked control") else tr("交给系统确定键", "Confirm key passed to Android"))
                 return clicked
             }
             val parentMenu = command == "previous_menu" || command == "next_menu"
@@ -134,7 +136,7 @@ class ControllerNavigationService : AccessibilityService() {
                     val applied = ancestor.isScrollable && ancestor.performAction(scroll)
                     ancestor.recycle(); if (applied) { parent?.recycle(); return true }; ancestor = parent
                 }
-                ControllerAdapter.navigationOutcome(label(current), "已到当前层级边界，交给系统方向键")
+                ControllerAdapter.navigationOutcome(label(current), tr("已到当前层级边界，交给系统方向键", "Reached the edge. Direction key passed to Android."))
                 return false
             }
             cursor = Rect(target.bounds); cursorWindow = window.id
@@ -142,7 +144,7 @@ class ControllerNavigationService : AccessibilityService() {
             if (parentMenu && (target.node.className?.contains("Tab", true) == true || target.node.collectionItemInfo?.isSelected == true || origin.node.isSelected))
                 target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             showFocus(displayId, target.bounds)
-            ControllerAdapter.navigationOutcome(label(target), "焦点已移动")
+            ControllerAdapter.navigationOutcome(label(target), tr("焦点已移动", "Focus moved"))
             return true
         } finally { candidates.forEach { it.node.recycle() }; windows.forEach { it.recycle() } }
     }
@@ -155,7 +157,7 @@ class ControllerNavigationService : AccessibilityService() {
     private fun params() = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-        PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.LEFT; title = "Sunshine 手柄焦点"; if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0) }
+        PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.LEFT; title = tr("Sunshine 手柄焦点", "Sunshine controller focus"); if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0) }
     private fun showFocus(displayId: Int, bounds: Rect) {
         if (frameDisplay != displayId) clearFocus()
         if (frame == null) {
@@ -171,7 +173,7 @@ class ControllerNavigationService : AccessibilityService() {
         clearMouseCursor()
         val (context, manager) = manager(displayId) ?: return false
         wheel = RadialWheelView(context, title, items, source); wheelManager = manager
-        manager.addView(wheel, params().apply { this.title = "Sunshine 快捷圆环" })
+        manager.addView(wheel, params().apply { this.title = tr("Sunshine 快捷圆环", "Sunshine shortcut wheel") })
         return true
     }
     private fun closeWheel() { try { wheelManager?.removeViewImmediate(wheel) } catch (_: Exception) {}; wheel = null; wheelManager = null }
@@ -181,7 +183,7 @@ class ControllerNavigationService : AccessibilityService() {
         if (mouseCursor == null) {
             val (context, manager) = manager(displayId) ?: return
             val view = MouseCursorView(context)
-            try { manager.addView(view, params().apply { title = "Sunshine 鼠标光标" }) }
+            try { manager.addView(view, params().apply { title = tr("Sunshine 鼠标光标", "Sunshine mouse cursor") }) }
             catch (_: Exception) { return }
             mouseCursor = view; mouseCursorManager = manager; mouseCursorDisplay = displayId
         }

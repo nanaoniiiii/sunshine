@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -7,7 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 
-internal class ServiceBindingTimeout : IllegalStateException("显示服务连接超时")
+internal class ServiceBindingTimeout : IllegalStateException(tr("显示服务连接超时", "Display service connection timed out"))
 
 /** Publishes a service only after its handshake; callbacks belong to one bind attempt. */
 internal class VerifiedServiceBinding<T : Any>(
@@ -47,7 +48,7 @@ internal class VerifiedServiceBinding<T : Any>(
             val notify = synchronized(guard) {
                 if (closed || attempt !== this || lost) return
                 lost = true
-                result.completeExceptionally(IllegalStateException("显示服务已断开"))
+                result.completeExceptionally(IllegalStateException(tr("显示服务已断开", "Display service disconnected")))
                 ready != null
             }
             if (notify) onLost()
@@ -59,19 +60,19 @@ internal class VerifiedServiceBinding<T : Any>(
     }
 
     suspend fun connect(): T = serial.withLock {
-        synchronized(guard) { check(!closed) { "显示连接已释放" } }
+        synchronized(guard) { check(!closed) { tr("显示连接已释放", "Display connection was released") } }
         current?.let { return@withLock it }
         // Retire the old registration before starting a replacement. A late
         // disconnect from the old callback cannot erase the new connection.
         synchronized(guard) { attempt }?.let(::dispose)
         transport.prepare()
         val next = synchronized(guard) {
-            check(!closed) { "显示连接已释放" }
+            check(!closed) { tr("显示连接已释放", "Display connection was released") }
             Attempt().also { attempt = it }
         }
         try {
             synchronized(guard) {
-                check(!closed && attempt === next) { "显示连接已释放" }
+                check(!closed && attempt === next) { tr("显示连接已释放", "Display connection was released") }
                 next.bindingStarted = true
             }
             try { transport.bind(next) } finally {
@@ -80,12 +81,12 @@ internal class VerifiedServiceBinding<T : Any>(
             }
             val service = withTimeoutOrNull(timeoutMs) { next.result.await() } ?: throw ServiceBindingTimeout()
             synchronized(guard) {
-                check(!closed && attempt === next && !next.lost && alive(service)) { "显示服务在准备期间已断开" }
+                check(!closed && attempt === next && !next.lost && alive(service)) { tr("显示服务在准备期间已断开", "Display service disconnected during setup") }
             }
             verify(service)
             coroutineContext.ensureActive()
             synchronized(guard) {
-                check(!closed && attempt === next && !next.lost && alive(service)) { "显示服务在准备期间已断开" }
+                check(!closed && attempt === next && !next.lost && alive(service)) { tr("显示服务在准备期间已断开", "Display service disconnected during setup") }
                 next.ready = service
             }
             service
@@ -114,7 +115,7 @@ internal class VerifiedServiceBinding<T : Any>(
             closed = true
             attempt.also {
                 attempt = null
-                it?.result?.completeExceptionally(IllegalStateException("显示连接已释放"))
+                it?.result?.completeExceptionally(IllegalStateException(tr("显示连接已释放", "Display connection was released")))
             }
         }
         try { previous?.ready?.let(release) } finally { previous?.let(::dispose) }

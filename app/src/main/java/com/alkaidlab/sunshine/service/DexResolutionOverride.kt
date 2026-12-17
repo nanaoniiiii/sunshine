@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 /** A reversible logical-size override for one external DeX display, never display 0. */
 internal class DexResolutionOverride(private val displayId: Int, private val backend: Backend) : AutoCloseable {
     interface Backend {
@@ -10,7 +11,7 @@ internal class DexResolutionOverride(private val displayId: Int, private val bac
         fun sameDisplay(): Boolean
     }
 
-    init { require(displayId > 0) { "DeX 分辨率调整只适用于独立第二屏" } }
+    init { require(displayId > 0) { tr("DeX 分辨率调整只适用于独立第二屏", "DeX resolution adjustment requires a separate secondary display") } }
     private var before: FullscreenDisplay.Snapshot? = null
     private var changed = false
 
@@ -24,9 +25,9 @@ internal class DexResolutionOverride(private val displayId: Int, private val bac
             changed = true // Roll back even if the system changes size then reports failure.
             backend.setSize(FullscreenDisplay.baseSize(request, backend.rotation()))
             if (!backend.awaitSize(request)) {
-                check(backend.sameDisplay()) { "DeX 显示已断开" }
+                check(backend.sameDisplay()) { tr("DeX 显示已断开", "The DeX display disconnected") }
                 backend.setSize(FullscreenDisplay.baseSize(request, backend.rotation()))
-                check(backend.awaitSize(request)) { "系统未按 ${width} × ${height} 应用 DeX 桌面分辨率" }
+                check(backend.awaitSize(request)) { tr("系统未按 ${width} × ${height} 应用 DeX 桌面分辨率", "Android did not set the DeX desktop to ${width} × ${height}") }
             }
         } catch (error: Exception) {
             try { close() } catch (restore: Exception) { error.addSuppressed(restore) }

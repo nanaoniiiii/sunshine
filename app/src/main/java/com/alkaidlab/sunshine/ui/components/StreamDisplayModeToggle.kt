@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.components
 
+import com.alkaidlab.sunshine.i18n.tr
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
@@ -21,7 +22,7 @@ fun StreamDisplayModeToggle(mode: StreamDisplayMode, enabled: Boolean, onSelect:
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .35f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.selectableGroup().padding(3.dp)) {
-            for ((choice, label) in listOf(StreamDisplayMode.DEFAULT to "默认", StreamDisplayMode.FULLSCREEN to "全屏")) {
+            for ((choice, label) in listOf(StreamDisplayMode.DEFAULT to tr("默认", "Default"), StreamDisplayMode.FULLSCREEN to tr("全屏", "Fullscreen"))) {
                 val selected = mode == choice
                 Surface(shape = MaterialTheme.shapes.extraSmall,
                     color = if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent) {

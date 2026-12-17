@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.components
 
+import com.alkaidlab.sunshine.i18n.tr
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -93,7 +94,7 @@ fun SettingSwitch(title: String, description: String, checked: Boolean, enabled:
 fun PinField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier,
     onSubmit: () -> Unit = {}) {
     OutlinedTextField(value, { onValueChange(it.filter { c -> c in '0'..'9' }.take(4)) },
-        modifier = modifier, label = { Text("4 位配对码") }, singleLine = true,
+        modifier = modifier, label = { Text(tr("4 位配对码", "4-digit pairing PIN")) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { if (value.length == 4) onSubmit() }),
         shape = MaterialTheme.shapes.small)

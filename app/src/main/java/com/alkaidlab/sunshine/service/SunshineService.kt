@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.app.Notification
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -266,7 +267,7 @@ class SunshineService : Service() {
             if (HostRecoveryPolicy.recoverCreatedHost(ServiceStartupSettings.read(this@SunshineService).keepAlive, isRunning)) {
                 try {
                     SunshineLogManager.log("RECOVERY", "Restored service without a running host; starting engine")
-                    startForeground(NOTIFICATION_ID, buildNotification("正在恢复 Sunshine 串流服务…"),
+                    startForeground(NOTIFICATION_ID, buildNotification(tr("正在恢复 Sunshine 串流服务…", "Restoring Sunshine streaming…")),
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                     ensureHostStarted()
                     if (ServiceStartupSettings.read(this@SunshineService).instantConnect)
@@ -294,7 +295,7 @@ class SunshineService : Service() {
                 if (!isRunning) {
                     // An old notification action can reach a restarted process.
                     if (ServiceStartupSettings.read(this).keepAlive) {
-                        startForeground(NOTIFICATION_ID, buildNotification("正在恢复 Sunshine 串流服务…"),
+                        startForeground(NOTIFICATION_ID, buildNotification(tr("正在恢复 Sunshine 串流服务…", "Restoring Sunshine streaming…")),
                             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                         ensureHostStarted()
                         if (ServiceStartupSettings.read(this).instantConnect) prepareAutomaticCapture()
@@ -319,7 +320,7 @@ class SunshineService : Service() {
                 } else {
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 }
-                startForeground(NOTIFICATION_ID, buildNotification("正在初始化推流服务..."), foregroundType)
+                startForeground(NOTIFICATION_ID, buildNotification(tr("正在初始化推流服务...", "Starting the streaming service…")), foregroundType)
                 ensureHostStarted()
                 if (resultData != null && SunshineRuntimeManager.getInstance().getMediaProjection() == null) {
                     try {
@@ -352,9 +353,9 @@ class SunshineService : Service() {
 
     private fun buildStatusString(net: NetworkSnapshot): String {
         val runtime = SunshineRuntimeManager.getInstance()
-        if (!runtime.engineReady.value) return "串流引擎正在启动或恢复，暂不可连接"
-        if (runtime.getMediaProjection() == null) return "等待录屏授权；点此打开 Sunshine"
-        val sb = StringBuilder("服务运行中: ").append(net.lanIp)
+        if (!runtime.engineReady.value) return tr("串流引擎正在启动或恢复，暂不可连接", "Streaming engine is starting. Try connecting again shortly.")
+        if (runtime.getMediaProjection() == null) return tr("等待录屏授权；点此打开 Sunshine", "Waiting for screen capture permission. Tap to open Sunshine.")
+        val sb = StringBuilder(tr("服务运行中: ", "Service running: ")).append(net.lanIp)
         if (net.vpnIp != null) sb.append(" | VPN: ").append(net.vpnIp)
         if (net.ipv6 != null) sb.append(" | IPv6")
         return sb.toString()
@@ -459,10 +460,10 @@ class SunshineService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Sunshine Streaming Service",
+                tr("Sunshine 串流服务", "Sunshine streaming service"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shows the active Sunshine streaming server status"
+                description = tr("显示 Sunshine 串流服务的运行状态", "Shows the Sunshine streaming service status")
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
@@ -478,12 +479,12 @@ class SunshineService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Sunshine 串流服务")
+            .setContentTitle(tr("Sunshine 串流服务", "Sunshine streaming service"))
             .setContentText(statusText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .addAction(0, "退出桌面 / 恢复主屏", PendingIntent.getService(this, 2,
+            .addAction(0, tr("退出桌面 / 恢复主屏", "Exit desktop / restore main screen"), PendingIntent.getService(this, 2,
                 Intent(this, SunshineService::class.java).setAction(ACTION_EXIT_DESKTOP), PendingIntent.FLAG_IMMUTABLE))
             .build()
     }

@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import android.content.Intent
 import android.hardware.display.VirtualDisplay
@@ -246,7 +247,7 @@ class SunshineRuntimeManager private constructor() {
     @Volatile private var lastBitrate: Int = 10000
     private var lastWidth: Int = 0
     private var lastHeight: Int = 0
-    private val lastCodec = "未知（原生未上报）"
+    private val lastCodec = tr("未知（原生未上报）", "Unknown (not reported by the engine)")
     private var clientUuid: String = ""
 
     @Volatile var hevcEnabled: Boolean = true
@@ -548,11 +549,11 @@ class SunshineRuntimeManager private constructor() {
     }
 
     suspend fun createVirtualScreen(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
-        if (_virtualScreenState.value.busy || fullscreenBusy.value) return@withContext FullscreenDisplay.Result(false, "显示正在切换，请稍后重试")
-        if (_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, "虚拟屏已创建")
-        val session = activeSessions.firstOrNull() ?: return@withContext FullscreenDisplay.Result(false, "先连接 Moonlight，再创建虚拟屏")
-        val ctx = context ?: return@withContext FullscreenDisplay.Result(false, "服务未启动")
-        if (mediaProjection == null || !frameDispatcher.isRunning) return@withContext FullscreenDisplay.Result(false, "先允许屏幕录制并建立串流连接")
+        if (_virtualScreenState.value.busy || fullscreenBusy.value) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
+        if (_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, tr("虚拟屏已创建", "Virtual display is already active"))
+        val session = activeSessions.firstOrNull() ?: return@withContext FullscreenDisplay.Result(false, tr("先连接 Moonlight，再创建虚拟屏", "Connect Moonlight before creating a virtual display"))
+        val ctx = context ?: return@withContext FullscreenDisplay.Result(false, tr("服务未启动", "Service has not started"))
+        if (mediaProjection == null || !frameDispatcher.isRunning) return@withContext FullscreenDisplay.Result(false, tr("先允许屏幕录制并建立串流连接", "Allow screen capture and start a stream first"))
         val props = java.io.File(ctx.filesDir, "sunshine.conf").readLines().mapNotNull { line ->
             val parts = line.trim().takeUnless { it.startsWith("#") }?.split('=', limit = 2)
             if (parts?.size == 2) parts[0].trim() to parts[1].trim() else null
@@ -576,40 +577,40 @@ class SunshineRuntimeManager private constructor() {
             val client = displayClient()
             client.connect()
             if (mode == "screen_off") {
-                check(withContext(Dispatchers.IO) { client.blankMain() }) { "无法关闭主屏显示面板" }
-                check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { "连接已结束" }
+                check(withContext(Dispatchers.IO) { client.blankMain() }) { tr("无法关闭主屏显示面板", "Could not turn off the main display panel") }
+                check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { tr("连接已结束", "The connection ended") }
                 _virtualScreenState.value = VirtualScreenState(active = true, displayId = 0,
-                    width = frameDispatcher.sourceWidth, height = frameDispatcher.sourceHeight, mode = mode, launcher = "原主屏画面",
+                    width = frameDispatcher.sourceWidth, height = frameDispatcher.sourceHeight, mode = mode, launcher = tr("原主屏画面", "Main screen"),
                     mainPanelOff = true)
                 SunshineLogManager.log("SCREEN_OFF_STREAM", "Physical panel blanked; original display and input remain active")
-                return@withContext FullscreenDisplay.Result(true, "已开始主屏息屏串流，继续显示原主屏画面")
+                return@withContext FullscreenDisplay.Result(true, tr("已开始主屏息屏串流，继续显示原主屏画面", "Streaming the main screen with the physical panel off"))
             }
             if (samsungDex) {
                 val pending = withContext(Dispatchers.IO) { client.prepareLocalDex() }
                 if (pending) {
                     preparingLocalDex = true
                     val route = org.json.JSONObject(client.snapshot()).optString("dex_route_detail")
-                    _virtualScreenState.value = _virtualScreenState.value.copy(detail = route.ifBlank { "请在三星 DeX 列表选择 Sunshine Local DeX，并确认立即开始" })
+                    _virtualScreenState.value = _virtualScreenState.value.copy(detail = route.ifBlank { tr("请在三星 DeX 列表选择 Sunshine Local DeX，并确认立即开始", "Choose Sunshine Local DeX from the Samsung DeX list and confirm Start now") })
                     var ready = false
                     // This includes human interaction with Samsung's device list,
                     // consent and first-use pages. A one-minute deadline can tear
                     // down the receiver while the user is still confirming it.
                     val confirmationDeadline = android.os.SystemClock.uptimeMillis() + 180_000
                     while (android.os.SystemClock.uptimeMillis() < confirmationDeadline) {
-                        check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { "连接已结束" }
+                        check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { tr("连接已结束", "The connection ended") }
                         val status = withContext(Dispatchers.IO) { org.json.JSONObject(client.snapshot()) }
                         val stage = status.optString("local_dex_stage")
                         val hint = when {
-                            stage.contains("main_channel") || stage.contains("connection_allowed") -> "请确认三星系统弹出的立即开始；正在建立本机 DeX"
-                            stage.startsWith("wfd_") -> "三星 DeX 已连接，正在等待系统桌面显示"
-                            else -> route.ifBlank { "请在三星 DeX 列表选择 Sunshine Local DeX，再确认立即开始" }
+                            stage.contains("main_channel") || stage.contains("connection_allowed") -> tr("请确认三星系统弹出的立即开始；正在建立本机 DeX", "Confirm Start now on the Samsung prompt to connect local DeX")
+                            stage.startsWith("wfd_") -> tr("三星 DeX 已连接，正在等待系统桌面显示", "Samsung DeX connected. Waiting for the desktop.")
+                            else -> route.ifBlank { tr("请在三星 DeX 列表选择 Sunshine Local DeX，再确认立即开始", "Choose Sunshine Local DeX from the Samsung DeX list, then confirm Start now") }
                         }
                         if (_virtualScreenState.value.detail != hint) _virtualScreenState.value = _virtualScreenState.value.copy(detail = hint)
-                        check(status.optString("local_dex_error").isEmpty()) { "本机 DeX：${status.optString("local_dex_error")}" }
+                        check(status.optString("local_dex_error").isEmpty()) { tr("本机 DeX：${status.optString("local_dex_error")}", "Local DeX: ${status.optString("local_dex_error")}") }
                         if (status.optBoolean("local_dex_ready")) { ready = true; break }
                         kotlinx.coroutines.delay(250)
                     }
-                    check(ready) { "三星 DeX 等待超时：${_virtualScreenState.value.detail}" }
+                    check(ready) { tr("三星 DeX 等待超时：${_virtualScreenState.value.detail}", "Timed out waiting for Samsung DeX: ${_virtualScreenState.value.detail}") }
                     preparingLocalDex = false
                 }
             }
@@ -623,16 +624,16 @@ class SunshineRuntimeManager private constructor() {
             originalPhysicalSurface = physical.surface
             detachedPhysicalCapture = physical
             physical.surface = null
-            val surface = frameDispatcher.resizeCaptureSync(captureWidth, captureHeight) ?: error("无法切换虚拟屏采集画布")
+            val surface = frameDispatcher.resizeCaptureSync(captureWidth, captureHeight) ?: error(tr("无法切换虚拟屏采集画布", "Could not switch the capture surface to the virtual display"))
             val id = withContext(Dispatchers.IO) { client.create(captureWidth, captureHeight, density, surface, mode, refreshRate, systemDesktop, highRefresh) }
             val created = org.json.JSONObject(client.snapshot())
-            check(id > 0 || (id == 0 && created.optBoolean("system_dex_mirror") && created.optBoolean("dex_active"))) { "系统没有返回有效的桌面显示 ID" }
-            check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { "创建期间连接已结束" }
+            check(id > 0 || (id == 0 && created.optBoolean("system_dex_mirror") && created.optBoolean("dex_active"))) { tr("系统没有返回有效的桌面显示 ID", "Android did not return a valid desktop display ID") }
+            check(activeSessions.any { it.videoThreadId == session.videoThreadId }) { tr("创建期间连接已结束", "The connection ended while the display was being created") }
             val snapshot = org.json.JSONObject(client.snapshot())
             snapshot.optString("local_dex_stage").takeIf { it.startsWith("wfd_status:") }?.let {
                 SunshineLogManager.log("DEX_TRANSPORT", it.removePrefix("wfd_status:"))
             }
-            val description = snapshot.optString("launcher", "Sunshine 桌面")
+            val description = snapshot.optString("launcher", tr("Sunshine 桌面", "Sunshine desktop"))
             _virtualScreenState.value = VirtualScreenState(active = true, displayId = id, width = captureWidth, height = captureHeight,
                 mode = mode, launcher = description, requestedRefreshRate = snapshot.optInt("requested_refresh_rate"),
                 actualRefreshRate = snapshot.optDouble("actual_refresh_rate", 0.0).toFloat(),
@@ -645,7 +646,7 @@ class SunshineRuntimeManager private constructor() {
             engineClient?.configureCanvas(captureWidth, captureHeight, false, false)
             SunshineLogManager.log("VIRTUAL_SCREEN", "Created display=$id, ${captureWidth}x$captureHeight, mode=$mode, launcher=$description")
             FullscreenDisplay.Result(true, if (snapshot.optBoolean("system_dex_mirror"))
-                "已开始串流 $captureWidth × $captureHeight · $description" else "已创建 $captureWidth × $captureHeight 虚拟屏 · $description")
+                tr("已开始串流 $captureWidth × $captureHeight · $description", "Streaming at $captureWidth × $captureHeight · $description") else tr("已创建 $captureWidth × $captureHeight 虚拟屏 · $description", "Created a $captureWidth × $captureHeight virtual display · $description"))
         } catch (error: Exception) {
             val message = DisplayFailureMessage.from(error)
             SunshineLogManager.log("VIRTUAL_SCREEN_ERR", message)
@@ -655,7 +656,7 @@ class SunshineRuntimeManager private constructor() {
                 runCatching { virtualScreenClient?.close(); Unit }
             }
             detachedPhysicalCapture?.let { recoverPhysicalCapture(disconnected, it, originalPhysicalSurface) }
-            FullscreenDisplay.Result(false, "虚拟屏未创建：$message")
+            FullscreenDisplay.Result(false, tr("虚拟屏未创建：$message", "Could not create the virtual display: $message"))
         } finally {
             preparingLocalDex = false
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
@@ -693,8 +694,8 @@ class SunshineRuntimeManager private constructor() {
     }
 
     suspend fun exitVirtualScreen(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
-        if (_virtualScreenState.value.busy) return@withContext FullscreenDisplay.Result(false, "显示正在切换，请稍后重试")
-        if (!_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, "虚拟屏已退出")
+        if (_virtualScreenState.value.busy) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
+        if (!_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, tr("虚拟屏已退出", "Virtual display is already closed"))
         val previous = _virtualScreenState.value
         _virtualScreenState.value = previous.copy(busy = true)
         try {
@@ -702,7 +703,7 @@ class SunshineRuntimeManager private constructor() {
             _virtualScreenState.value = VirtualScreenState(busy = true)
             if (previous.mode == "desktop") restorePhysicalCapture()
             SunshineLogManager.log("VIRTUAL_SCREEN", "Released display mode; physical capture restored")
-            FullscreenDisplay.Result(true, "已退出虚拟屏并恢复主屏")
+            FullscreenDisplay.Result(true, tr("已退出虚拟屏并恢复主屏", "Closed the virtual display and restored the main screen"))
         } catch (e: Exception) {
             _virtualScreenState.value = if (previous.mode == "screen_off") previous.copy(busy = true, error = e.message)
                 else VirtualScreenState(busy = true, error = e.message)
@@ -710,7 +711,7 @@ class SunshineRuntimeManager private constructor() {
                 val disconnected = withContext(Dispatchers.IO) { runCatching { virtualScreenClient?.close(); Unit } }
                 recoverPhysicalCapture(disconnected)
             }
-            FullscreenDisplay.Result(false, "虚拟屏退出时出现问题：${e.message}")
+            FullscreenDisplay.Result(false, tr("虚拟屏退出时出现问题：${e.message}", "Could not close the virtual display: ${e.message}"))
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
             if (activeSessions.isNotEmpty()) displayModeChanges.trySend(Unit)
@@ -732,19 +733,19 @@ class SunshineRuntimeManager private constructor() {
     suspend fun leaveSunshineDesktop(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
         val previous = _virtualScreenState.value
         if (!previous.active || previous.mode != "desktop" || previous.systemDexMirror)
-            return@withContext FullscreenDisplay.Result(false, "当前没有 Sunshine 虚拟桌面")
-        if (previous.busy) return@withContext FullscreenDisplay.Result(false, "显示正在切换，请稍后重试")
+            return@withContext FullscreenDisplay.Result(false, tr("当前没有 Sunshine 虚拟桌面", "No Sunshine virtual desktop is active"))
+        if (previous.busy) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         if (!_fullscreenBusy.compareAndSet(false, true))
-            return@withContext FullscreenDisplay.Result(false, "显示正在切换，请稍后重试")
+            return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         _virtualScreenState.value = previous.copy(busy = true)
         var physicalBefore: FullscreenDisplay.Snapshot? = null
         val restorePrefs = context?.getSharedPreferences("fullscreen_display_restore", Context.MODE_PRIVATE)
         val alreadySaved = restorePrefs?.contains("original") == true
         try {
-            check(activeSessions.isNotEmpty()) { "连接已结束" }
+            check(activeSessions.isNotEmpty()) { tr("连接已结束", "The connection ended") }
             // Detach the secondary producer before reconnecting physical capture.
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
-                launcher = "手机主屏（保留虚拟屏）")
+                launcher = tr("手机主屏（保留虚拟屏）", "Phone screen (virtual display kept)"))
             val fit = withContext(Dispatchers.IO) {
                 val backend = fullscreenBackend(rememberOriginal = true)
                 physicalBefore = backend.snapshot()
@@ -753,12 +754,12 @@ class SunshineRuntimeManager private constructor() {
                 }
             }
             check(fit.applied) { fit.message }
-            check(withContext(Dispatchers.IO) { displayClient().action("leave") }) { "未能返回手机主屏" }
+            check(withContext(Dispatchers.IO) { displayClient().action("leave") }) { tr("未能返回手机主屏", "Could not return to the phone screen") }
             restorePhysicalCapture()
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
-                launcher = "手机主屏（保留虚拟屏）", mainPanelOff = true)
+                launcher = tr("手机主屏（保留虚拟屏）", "Phone screen (virtual display kept)"), mainPanelOff = true)
             SunshineLogManager.log("VIRTUAL_HOME_EXIT", "Secondary HOME released; primary captured fullscreen with retained display and panel off")
-            FullscreenDisplay.Result(true, "已返回手机主屏，保留虚拟屏和全屏息屏串流")
+            FullscreenDisplay.Result(true, tr("已返回手机主屏，保留虚拟屏和全屏息屏串流", "Returned to the phone screen. The virtual display was kept and fullscreen streaming continues with the physical panel off."))
         } catch (error: Exception) {
             // A capture switch failure must never advertise an old secondary
             // display while the dispatcher is already mirroring the primary.
@@ -769,8 +770,8 @@ class SunshineRuntimeManager private constructor() {
             }
             if (restored && !alreadySaved) restorePrefs?.edit()?.remove("original")?.commit()
             recoverPhysicalCapture(disconnected)
-            FullscreenDisplay.Result(false, if (restored) error.message ?: "退出桌面失败"
-                else "退出桌面失败，原主屏显示设置未恢复，请检查 Shizuku")
+            FullscreenDisplay.Result(false, if (restored) error.message ?: tr("退出桌面失败", "Could not exit the desktop")
+                else tr("退出桌面失败，原主屏显示设置未恢复，请检查 Shizuku", "Could not exit the desktop or restore the original main-screen settings. Check Shizuku."))
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
             _fullscreenBusy.value = false
@@ -783,18 +784,18 @@ class SunshineRuntimeManager private constructor() {
 
     suspend fun setVirtualScreenPanelOff(off: Boolean): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
         val previous = _virtualScreenState.value
-        if (!previous.active || previous.mode != "desktop") return@withContext FullscreenDisplay.Result(false, "请先创建独立第二屏")
-        if (previous.busy) return@withContext FullscreenDisplay.Result(false, "显示正在切换，请稍后重试")
+        if (!previous.active || previous.mode != "desktop") return@withContext FullscreenDisplay.Result(false, tr("请先创建独立第二屏", "Create an independent secondary display first"))
+        if (previous.busy) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         _virtualScreenState.value = previous.copy(busy = true)
         try {
-            check(withContext(Dispatchers.IO) { displayClient().setMainPanelOff(off) }) { "主屏面板操作未完成" }
-            check(activeSessions.isNotEmpty()) { "连接已结束，正在恢复主屏" }
+            check(withContext(Dispatchers.IO) { displayClient().setMainPanelOff(off) }) { tr("主屏面板操作未完成", "Could not change the main display panel state") }
+            check(activeSessions.isNotEmpty()) { tr("连接已结束，正在恢复主屏", "The connection ended. Restoring the main screen.") }
             _virtualScreenState.value = previous.copy(busy = true, mainPanelOff = off, error = null)
             SunshineLogManager.log("VIRTUAL_PANEL", "Physical main panel off=$off; virtual display ${previous.displayId} preserved")
-            FullscreenDisplay.Result(true, if (off) "主屏面板已关闭，第二屏继续串流" else "主屏面板已恢复")
+            FullscreenDisplay.Result(true, if (off) tr("主屏面板已关闭，第二屏继续串流", "Main panel is off. Secondary display streaming continues.") else tr("主屏面板已恢复", "Main display panel restored"))
         } catch (error: Exception) {
             _virtualScreenState.value = previous.copy(busy = true, error = (error.cause ?: error).message)
-            FullscreenDisplay.Result(false, "主屏面板操作失败：${(error.cause ?: error).message}")
+            FullscreenDisplay.Result(false, tr("主屏面板操作失败：${(error.cause ?: error).message}", "Main display panel operation failed: ${(error.cause ?: error).message}"))
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
             if (activeSessions.isEmpty() && _virtualScreenState.value.active) exitVirtualScreen()
@@ -1190,9 +1191,9 @@ class SunshineRuntimeManager private constructor() {
     }
 
     suspend fun setStreamDisplayMode(mode: StreamDisplayMode): FullscreenDisplay.Result = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext FullscreenDisplay.Result(false, "主机尚未初始化")
+        val ctx = context ?: return@withContext FullscreenDisplay.Result(false, tr("主机尚未初始化", "Host has not initialized yet"))
         synchronized(_streamDisplayMode) {
-            if (!StreamDisplayPreferences(ctx).write(mode)) return@withContext FullscreenDisplay.Result(false, "模式保存失败，请重试")
+            if (!StreamDisplayPreferences(ctx).write(mode)) return@withContext FullscreenDisplay.Result(false, tr("模式保存失败，请重试", "Could not save the display mode. Try again."))
             _streamDisplayMode.value = mode
         }
         if (mode == StreamDisplayMode.DEFAULT) fullscreenOwner = null
@@ -1206,7 +1207,7 @@ class SunshineRuntimeManager private constructor() {
             while (_fullscreenBusy.value || _virtualScreenState.value.busy) kotlinx.coroutines.delay(50)
             if (!_fullscreenBusy.compareAndSet(false, true)) {
                 displayModeChanges.trySend(Unit)
-                return@withLock FullscreenDisplay.Result(false, "模式已保存，正在等待显示切换")
+                return@withLock FullscreenDisplay.Result(false, tr("模式已保存，正在等待显示切换", "Mode saved. Waiting for the display to switch."))
             }
             try {
                 val mode = _streamDisplayMode.value
@@ -1216,46 +1217,46 @@ class SunshineRuntimeManager private constructor() {
                     if (PrivilegedShell.available()) restoreFullscreenDisplay()
                     val size = displayCaptureSize(1, 1)
                     engineClient?.configureCanvas(size[0], size[1], false, false)
-                    return@withLock FullscreenDisplay.Result(true, "已保存${if (mode == StreamDisplayMode.DEFAULT) "默认" else "全屏"}模式，下次连接自动应用")
+                    return@withLock FullscreenDisplay.Result(true, tr("已保存${if (mode == StreamDisplayMode.DEFAULT) "默认" else "全屏"}模式，下次连接自动应用", "Saved ${if (mode == StreamDisplayMode.DEFAULT) "default" else "fullscreen"} mode. It will apply on the next connection."))
                 }
                 if (_virtualScreenState.value.active && _virtualScreenState.value.mode == "desktop") {
                     val state = _virtualScreenState.value
                     val native = engineClient?.videoSessions()?.firstOrNull { it.threadId == selected.videoThreadId }
-                        ?: return@withLock FullscreenDisplay.Result(false, "模式已保存，等待连接准备完成")
+                        ?: return@withLock FullscreenDisplay.Result(false, tr("模式已保存，等待连接准备完成", "Mode saved. Waiting for the connection."))
                     val snapshot = org.json.JSONObject(displayClient().snapshot())
                     val size = if (mode == StreamDisplayMode.FULLSCREEN) FullscreenDisplay.Size(native.requestedWidth, native.requestedHeight)
                         else if (state.systemDexMirror && state.displayId > 0)
                             FullscreenDisplay.Size(snapshot.optInt("default_dex_width", state.width), snapshot.optInt("default_dex_height", state.height))
                         else primaryDefaultSize()
                     if (mode == StreamDisplayMode.DEFAULT && !restoreFullscreenDisplay())
-                        return@withLock FullscreenDisplay.Result(false, "默认模式已保存，但主屏显示设置尚未恢复")
+                        return@withLock FullscreenDisplay.Result(false, tr("默认模式已保存，但主屏显示设置尚未恢复", "Default mode saved, but the main-screen settings have not been restored"))
                     if (state.displayId == 0 && mode == StreamDisplayMode.FULLSCREEN) {
                         val fit = FullscreenDisplay.apply(size, fullscreenBackend(rememberOriginal = true)) { activeSessions.isNotEmpty() }
                         if (!fit.applied) return@withLock fit
                     }
-                    check(resizeDesktopCapture(size, mode == StreamDisplayMode.FULLSCREEN)) { "独立桌面采集窗口调整失败" }
-                    return@withLock FullscreenDisplay.Result(true, "已按 ${size.width} × ${size.height} 串流独立桌面")
+                    check(resizeDesktopCapture(size, mode == StreamDisplayMode.FULLSCREEN)) { tr("独立桌面采集窗口调整失败", "Could not resize capture for the independent desktop") }
+                    return@withLock FullscreenDisplay.Result(true, tr("已按 ${size.width} × ${size.height} 串流独立桌面", "Streaming the independent desktop at ${size.width} × ${size.height}"))
                 }
                 if (mode == StreamDisplayMode.DEFAULT) {
                     val hasOverride = context?.getSharedPreferences("fullscreen_display_restore", Context.MODE_PRIVATE)?.contains("original") == true
                     if (hasOverride && (!PrivilegedShell.available() || !restoreFullscreenDisplay()))
-                        return@withLock FullscreenDisplay.Result(false, "默认模式已保存，恢复主机分辨率需要可用的 Shizuku 授权")
+                        return@withLock FullscreenDisplay.Result(false, tr("默认模式已保存，恢复主机分辨率需要可用的 Shizuku 授权", "Default mode saved. Restoring the host resolution requires Shizuku authorization."))
                     appliedFullscreen = null
-                    check(fullscreenBackendSyncCapture()) { "采集窗口尚未就绪" }
-                    return@withLock FullscreenDisplay.Result(true, "已按主机当前分辨率串流")
+                    check(fullscreenBackendSyncCapture()) { tr("采集窗口尚未就绪", "The capture surface is not ready") }
+                    return@withLock FullscreenDisplay.Result(true, tr("已按主机当前分辨率串流", "Streaming at the host’s current resolution"))
                 }
                 val native = engineClient?.videoSessions()?.firstOrNull { it.threadId == selected.videoThreadId }
-                    ?: return@withLock FullscreenDisplay.Result(false, "全屏模式已保存，等待连接准备完成")
+                    ?: return@withLock FullscreenDisplay.Result(false, tr("全屏模式已保存，等待连接准备完成", "Fullscreen mode saved. Waiting for the connection."))
                 // Host session width/height are mutable encoder dimensions. Only the
                 // native request retains Moonlight's original size after rotation.
                 val request = FullscreenDisplay.Size(native.requestedWidth, native.requestedHeight)
                 val identity = listOf(selected.videoThreadId, selected.startTime, request.width.toLong(), request.height.toLong())
                 fullscreenOwner = selected.videoThreadId
                 if (appliedFullscreen == identity && displayCaptureSize(1, 1).contentEquals(intArrayOf(request.width, request.height)))
-                    return@withLock FullscreenDisplay.Result(true, "全屏模式已应用")
-                if (!PrivilegedShell.available()) return@withLock FullscreenDisplay.Result(false, "全屏模式已保存；调整主机分辨率需要 Shizuku 授权")
+                    return@withLock FullscreenDisplay.Result(true, tr("全屏模式已应用", "Fullscreen mode applied"))
+                if (!PrivilegedShell.available()) return@withLock FullscreenDisplay.Result(false, tr("全屏模式已保存；调整主机分辨率需要 Shizuku 授权", "Fullscreen mode saved. Changing the host resolution requires Shizuku authorization."))
                 if (!frameDispatcher.isRunning || virtualDisplay == null)
-                    return@withLock FullscreenDisplay.Result(false, "全屏模式已保存，等待屏幕采集就绪")
+                    return@withLock FullscreenDisplay.Result(false, tr("全屏模式已保存，等待屏幕采集就绪", "Fullscreen mode saved. Waiting for screen capture."))
                 val result = FullscreenDisplay.apply(request, fullscreenBackend(rememberOriginal = true)) {
                     _streamDisplayMode.value == StreamDisplayMode.FULLSCREEN &&
                         activeSessions.any { it.videoThreadId == selected.videoThreadId && it.startTime == selected.startTime }
@@ -1264,7 +1265,7 @@ class SunshineRuntimeManager private constructor() {
                 SunshineLogManager.log("FULLSCREEN", result.message)
                 result
             } catch (e: Exception) {
-                FullscreenDisplay.Result(false, "模式已保存，显示切换未完成：${e.message}")
+                FullscreenDisplay.Result(false, tr("模式已保存，显示切换未完成：${e.message}", "Mode saved, but the display could not switch: ${e.message}"))
             } finally {
                 _fullscreenBusy.value = false
                 if (activeSessions.isEmpty()) restoreFullscreenIfIdle()
@@ -1285,7 +1286,7 @@ class SunshineRuntimeManager private constructor() {
 
     suspend fun fullscreenSession(sessionId: Long): FullscreenDisplay.Result {
         val native = engineClient?.videoSessions()?.firstOrNull { it.sessionId == sessionId }
-            ?: return FullscreenDisplay.Result(false, "该连接已结束，请重新选择")
+            ?: return FullscreenDisplay.Result(false, tr("该连接已结束，请重新选择", "This connection ended. Select an active connection."))
         fullscreenOwner = native.threadId
         appliedFullscreen = null
         return setStreamDisplayMode(StreamDisplayMode.FULLSCREEN)

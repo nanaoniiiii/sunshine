@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
@@ -40,7 +41,7 @@ internal class AndroidMainPanelPower(private val shell: Context) {
             attempt(::resolveDisplayManager)?.let { return it }
         }
         val preferred = failures.lastOrNull()
-        throw IllegalStateException("当前系统无法控制主屏面板：${preferred?.let(DisplayFailureMessage::from) ?: "没有兼容接口"}",
+        throw IllegalStateException(tr("当前系统无法控制主屏面板：${preferred?.let(DisplayFailureMessage::from) ?: "没有兼容接口"}", "This system cannot control the main display panel: ${preferred?.let(DisplayFailureMessage::from) ?: "no compatible interface"}"),
             preferred).also { error -> failures.dropLast(1).forEach(error::addSuppressed) }
     }
 
@@ -90,21 +91,21 @@ internal class AndroidMainPanelPower(private val shell: Context) {
     private fun resolveSurfaceControl(tokens: Class<*>): (Boolean) -> Unit {
         val ids = tokens.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray
         val main = checkNotNull((shell.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
-            .getDisplay(Display.DEFAULT_DISPLAY)) { "未找到本机主屏" }
+            .getDisplay(Display.DEFAULT_DISPLAY)) { tr("未找到本机主屏", "Main screen not found") }
         val address = runCatching {
             val value = Display::class.java.getMethod("getAddress").invoke(main)
             value?.javaClass?.getMethod("getPhysicalDisplayId")?.invoke(value) as? Long
         }.getOrNull()
         val unique = runCatching { Display::class.java.getMethod("getUniqueId").invoke(main) as? String }.getOrNull()
-        val id = checkNotNull(MainPanelPower.physicalId(ids, address, unique)) { "无法唯一确认本机主屏" }
+        val id = checkNotNull(MainPanelPower.physicalId(ids, address, unique)) { tr("无法唯一确认本机主屏", "Could not identify the main screen") }
         val token = checkNotNull(tokens.getMethod("getPhysicalDisplayToken", Long::class.javaPrimitiveType)
-            .invoke(null, id) as? IBinder) { "系统没有返回主屏令牌" }
+            .invoke(null, id) as? IBinder) { tr("系统没有返回主屏令牌", "Android did not return a main-screen token") }
         return controlToken(token)
     }
 
     private fun resolveLegacyDefaultToken(): (Boolean) -> Unit {
         val token = checkNotNull(surfaceControl.getMethod("getInternalDisplayToken").invoke(null) as? IBinder) {
-            "系统没有返回主屏令牌"
+            tr("系统没有返回主屏令牌", "Android did not return a main-screen token")
         }
         return controlToken(token)
     }
@@ -123,7 +124,7 @@ internal class AndroidMainPanelPower(private val shell: Context) {
         check(Process.myUid() == 2000 || Process.myUid() == 0) { "Display compatibility requires the authorized shell service" }
         val classPath = System.getenv("SYSTEMSERVERCLASSPATH")?.takeIf { it.isNotBlank() }
             ?: "/system/framework/services.jar".takeIf { File(it).isFile }
-            ?: error("无法读取系统显示服务类路径")
+            ?: error(tr("无法读取系统显示服务类路径", "Could not read the system display service classpath"))
         val factory = Class.forName("com.android.internal.os.ClassLoaderFactory")
         val create = factory.getDeclaredMethod("createClassLoader", String::class.java, String::class.java,
             String::class.java, ClassLoader::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,

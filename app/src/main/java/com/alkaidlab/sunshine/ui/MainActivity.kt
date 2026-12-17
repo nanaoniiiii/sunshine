@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -40,11 +41,12 @@ import com.alkaidlab.sunshine.ui.theme.*
 import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
 import rikka.shizuku.Shizuku
 
-enum class NavigationTab(val title: String, val icon: ImageVector) {
-    DASHBOARD("首页", Icons.Default.Dashboard),
-    PAIRING("设备", Icons.Default.VpnKey),
-    APPS("应用", Icons.Default.Apps),
-    SETTINGS("设置", Icons.Default.Tune)
+enum class NavigationTab(private val chinese: String, private val english: String, val icon: ImageVector) {
+    DASHBOARD("首页", "Home", Icons.Default.Dashboard),
+    PAIRING("设备", "Devices", Icons.Default.VpnKey),
+    APPS("应用", "Apps", Icons.Default.Apps),
+    SETTINGS("设置", "Settings", Icons.Default.Tune);
+    val title: String get() = tr(chinese, english)
 }
 
 class MainActivity : ComponentActivity() {
@@ -95,7 +97,8 @@ class MainActivity : ComponentActivity() {
             permissions.add(android.Manifest.permission.POST_NOTIFICATIONS)
         }
         permissions.add(android.Manifest.permission.RECORD_AUDIO)
-        generalPermissionsLauncher.launch(permissions.toTypedArray())
+        // Locale changes recreate this activity without starting a new permission flow.
+        if (savedInstanceState == null) generalPermissionsLauncher.launch(permissions.toTypedArray())
 
         ensureAppOpsPermissions()
         SunshineService.start(this)
@@ -212,7 +215,7 @@ class MainActivity : ComponentActivity() {
             } catch (error: Exception) {
                 projectionRequestPending = false
                 if (error is kotlinx.coroutines.CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
-                android.widget.Toast.makeText(this@MainActivity, "串流服务尚未就绪，请稍后点击允许屏幕录制重试", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this@MainActivity, tr("串流服务尚未就绪，请稍后点击允许屏幕录制重试", "The streaming service isn't ready yet. Tap Allow screen capture again in a moment."), android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -227,7 +230,7 @@ class MainActivity : ComponentActivity() {
                     viewModel.checkSystemPermissions()
                 }
             } else {
-                android.widget.Toast.makeText(this, "Shizuku 服务尚未连接，请先在 Shizuku 中启动服务", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this, tr("Shizuku 服务尚未连接，请先在 Shizuku 中启动服务", "Shizuku is not connected. Start the service in the Shizuku app."), android.widget.Toast.LENGTH_LONG).show()
             }
         } catch (_: Exception) {}
     }
@@ -342,7 +345,7 @@ fun MainContent(
     if (showExperimentalPassword) {
         AlertDialog(
             onDismissRequest = { showExperimentalPassword = false },
-            title = { Text("解锁实验性功能") },
+            title = { Text(tr("解锁实验性功能", "Unlock experimental features")) },
             text = {
                 OutlinedTextField(
                     value = experimentalPassword,
@@ -350,10 +353,10 @@ fun MainContent(
                         if (next.length <= 6 && next.all { it in '0'..'9' }) experimentalPassword = next
                         experimentalPasswordError = false
                     },
-                    label = { Text("六位密码") },
+                    label = { Text(tr("六位密码", "Six-digit passcode")) },
                     singleLine = true,
                     isError = experimentalPasswordError,
-                    supportingText = { if (experimentalPasswordError) Text("密码错误或无法保存，请重试") },
+                    supportingText = { if (experimentalPasswordError) Text(tr("密码错误或无法保存，请重试", "Incorrect passcode or unable to save. Try again.")) },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
@@ -368,19 +371,19 @@ fun MainContent(
                         selectedTab = NavigationTab.SETTINGS
                         settingsPage = "experimental"
                     } else experimentalPasswordError = true
-                }) { Text("解锁") }
+                }) { Text(tr("解锁", "Unlock")) }
             },
-            dismissButton = { TextButton(onClick = { showExperimentalPassword = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { showExperimentalPassword = false }) { Text(tr("取消", "Cancel")) } },
         )
     }
 
     val encoderError by viewModel.encoderError.collectAsState()
     if (encoderError != null) {
         AlertDialog(onDismissRequest = { viewModel.dismissEncoderError() },
-            title = { Text("编码器启动或运行失败") },
+            title = { Text(tr("编码器启动或运行失败", "Encoder could not start or stopped working")) },
             text = { Text(encoderError.orEmpty()) },
-            confirmButton = { TextButton(onClick = { viewModel.dismissEncoderError(); selectedTab = NavigationTab.SETTINGS }) { Text("切换编码器") } },
-            dismissButton = { TextButton(onClick = { viewModel.dismissEncoderError() }) { Text("关闭") } })
+            confirmButton = { TextButton(onClick = { viewModel.dismissEncoderError(); selectedTab = NavigationTab.SETTINGS }) { Text(tr("切换编码器", "Switch encoder")) } },
+            dismissButton = { TextButton(onClick = { viewModel.dismissEncoderError() }) { Text(tr("关闭", "Close")) } })
     }
 
     val pinRequested by viewModel.pinRequested.collectAsState()
@@ -395,13 +398,13 @@ fun MainContent(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.VpnKey, contentDescription = null, tint = PrimaryCyan)
-                    Text("Moonlight 配对请求", color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(tr("Moonlight 配对请求", "Moonlight pairing request"), color = TextPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "检测到 Moonlight 客户端正在发起配对连接。请输入客户端屏幕上显示的 4 位数字配对码：",
+                        tr("检测到 Moonlight 客户端正在发起配对连接。请输入客户端屏幕上显示的 4 位数字配对码：", "A Moonlight client is requesting to pair. Enter the four-digit code shown on the client."),
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
@@ -421,7 +424,7 @@ fun MainContent(
                     },
                     enabled = pinDialogInput.length == 4
                 ) {
-                    Text("确认配对")
+                    Text(tr("确认配对", "Pair"))
                 }
             },
             dismissButton = {
@@ -429,7 +432,7 @@ fun MainContent(
                     viewModel.dismissPinRequest()
                     pinDialogInput = ""
                 }) {
-                    Text("取消", color = TextSecondary)
+                    Text(tr("取消", "Cancel"), color = TextSecondary)
                 }
             },
             containerColor = CardBg

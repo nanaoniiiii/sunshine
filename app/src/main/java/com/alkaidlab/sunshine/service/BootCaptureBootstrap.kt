@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.app.ActivityOptions
 import android.app.AppOpsManager
 import android.app.KeyguardManager
@@ -29,7 +30,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
     companion object {
         @Volatile var pending = false
             private set
-        private val state = MutableStateFlow("等待服务启动")
+        private val state = MutableStateFlow(tr("等待服务启动", "Waiting for the service to start"))
         val status = state.asStateFlow()
         private val preparationState = MutableStateFlow(Preparation.Idle)
         val preparation = preparationState.asStateFlow()
@@ -44,7 +45,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         }
 
         suspend fun configure(context: Context) = withContext(Dispatchers.IO) {
-            check(HostRecoveryPolicy.supportsSavedProjectionGrant(Build.VERSION.SDK_INT)) { "需要 Android 10 或更新版本" }
+            check(HostRecoveryPolicy.supportsSavedProjectionGrant(Build.VERSION.SDK_INT)) { tr("需要 Android 10 或更新版本", "Requires Android 10 or later") }
             // Always request a fresh projection token. The system decides
             // whether it honors the user's configured persistent grant.
             if (PrivilegedShell.available()) {
@@ -61,7 +62,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
                 PrivilegedShell.run(arrayOf("cmd", "deviceidle", "whitelist", "+${context.packageName}"))
             }
             check(authorized(context) && Settings.canDrawOverlays(context)) {
-                "请先启动并授权 Shizuku，完成一次后台录屏授权后即可启用"
+                tr("请先启动并授权 Shizuku，完成一次后台录屏授权后即可启用", "Start and authorize Shizuku, then grant background screen capture once to enable this")
             }
         }
     }
@@ -123,7 +124,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
 
     private suspend fun acquire(reason: Reason): Boolean {
         if (runtime().getMediaProjection() != null) {
-            if (enabled()) report("录屏已就绪，可直接连接 Moonlight")
+            if (enabled()) report(tr("录屏已就绪，可直接连接 Moonlight", "Screen capture is ready. Connect from Moonlight."))
             return true
         }
         if (!enabled()) return false
@@ -144,25 +145,25 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
         preparationState.value = Preparation.Preparing
         try {
             if (!authorized(context) || !Settings.canDrawOverlays(context)) {
-                report("服务已运行，开机即连需要重新完成后台录屏授权")
+                report(tr("服务已运行，开机即连需要重新完成后台录屏授权", "Service is running. Reauthorize background capture to enable connections after boot."))
                 return false
             }
             return withTimeout(if (reason == Reason.STARTUP) 60000L else 8000L) {
                 runtime().engineReady.first { it }
                 if (HostRecoveryPolicy.waitForCooling(context.getSystemService(PowerManager::class.java).currentThermalStatus)) {
-                    report("设备温度过高，降温后可重新恢复录屏")
+                    report(tr("设备温度过高，降温后可重新恢复录屏", "Device is too hot. Capture can resume once it cools down."))
                     return@withTimeout false
                 }
                 val keyguard = context.getSystemService(KeyguardManager::class.java)
                 if (reason != Reason.STARTUP && keyguard.isDeviceLocked) {
-                    report("设备已锁定，解锁后可自动恢复录屏")
+                    report(tr("设备已锁定，解锁后可自动恢复录屏", "Device is locked. Capture will resume after you unlock it."))
                     return@withTimeout false
                 }
                 while (keyguard.isDeviceLocked) delay(500)
                 if (!enabled()) return@withTimeout false
                 val current = resolveOwner(reason)
                 if (samsungMirroringActive() || current is CaptureOwnership.Active && current.packageName != context.packageName) {
-                    report("其他投屏工具正在录屏，等待其结束后恢复")
+                    report(tr("其他投屏工具正在录屏，等待其结束后恢复", "Another app is capturing the screen. Capture will resume when it stops."))
                     watchForeignCapture()
                     return@withTimeout false
                 }
@@ -170,23 +171,23 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
                 // saved AppOps grant. An unattended engine retry still waits
                 // for a known owner when Shizuku cannot inspect it.
                 if (!current.permitsCapture(context.packageName, reason == Reason.STARTUP, streamRequested)) {
-                    report("暂时无法确认录屏占用，连接 Moonlight 时会重试")
+                    report(tr("暂时无法确认录屏占用，连接 Moonlight 时会重试", "Screen capture availability is unknown. Sunshine will retry when Moonlight connects."))
                     return@withTimeout false
                 }
                 if (runtime().getMediaProjection() == null) {
-                    report("正在后台准备录屏，无需打开主页")
+                    report(tr("正在后台准备录屏，无需打开主页", "Preparing screen capture in the background"))
                     context.startActivity(Intent(context, BootCaptureActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                     }, ActivityOptions.makeBasic().setLaunchDisplayId(0).toBundle())
                     while (runtime().getMediaProjection() == null) delay(100)
                 }
-                report("录屏已就绪，可直接连接 Moonlight")
+                report(tr("录屏已就绪，可直接连接 Moonlight", "Screen capture is ready. Connect from Moonlight."))
                 true
             }
         } catch (error: Exception) {
             if (error is CancellationException && error !is TimeoutCancellationException) throw error
             retryAfter = SystemClock.elapsedRealtime() + 5000
-            report("服务仍在运行，后台录屏暂未恢复：${error.javaClass.simpleName}")
+            report(tr("服务仍在运行，后台录屏暂未恢复：${error.javaClass.simpleName}", "Service is running, but background capture has not resumed: ${error.javaClass.simpleName}"))
             return false
         } finally {
             streamRequested = false
@@ -198,7 +199,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
     fun onCaptureLost() {
         scope.launch(Dispatchers.Main) {
             if (!enabled()) return@launch
-            report("录屏会话已结束，下次串流时自动重新申请")
+            report(tr("录屏会话已结束，下次串流时自动重新申请", "Screen capture ended. Sunshine will request it again on the next stream."))
             val current = owner()
             if (samsungMirroringActive() || current is CaptureOwnership.Active && current.packageName != context.packageName) {
                 watchForeignCapture()
@@ -218,7 +219,7 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
                         return@launch
                     }
                     CaptureOwnership.Unknown -> {
-                        report("录屏占用状态暂不可读，下次串流时重试")
+                        report(tr("录屏占用状态暂不可读，下次串流时重试", "Cannot check screen capture availability. Sunshine will retry on the next stream."))
                         return@launch
                     }
                     is CaptureOwnership.Active -> if (current.packageName == context.packageName) return@launch

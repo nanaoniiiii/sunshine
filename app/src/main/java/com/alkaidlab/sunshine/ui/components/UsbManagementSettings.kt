@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.components
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.pm.PackageManager
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -37,9 +38,9 @@ internal fun UsbManagementSettings() {
         }
     }
 
-    SectionCard("开发者选项", Icons.Default.Build) {
-        SettingSwitch("USB 管理",
-            if (enabled) "开启即长期授权当前可信本机对端使用受支持的 USB 设备；优先使用已授权 Shizuku。关闭即停止转发。" else "", enabled, true) { next ->
+    SectionCard(tr("开发者选项", "Developer options"), Icons.Default.Build) {
+        SettingSwitch(tr("USB 管理", "USB management"),
+            if (enabled) tr("开启即长期授权当前可信本机对端使用受支持的 USB 设备；优先使用已授权 Shizuku。关闭即停止转发。", "Grant the trusted local peer persistent access to supported USB devices. Uses Shizuku if authorized. Turning this off stops forwarding.") else "", enabled, true) { next ->
             if (!runCatching { UsbManagementConsent.setFromUser(context, next) }.getOrDefault(false)) {
                 return@SettingSwitch
             }
@@ -53,8 +54,8 @@ internal fun UsbManagementSettings() {
         }
         if (enabled) {
             val pointerStatus by UsbGlobalPointerAdapter.status.collectAsState()
-            Text("外设自动授权，桌面端无需配对令牌；Android 系统许可仍保留。")
-            Text("仅本机连接，本机其他应用也能访问，请仅在信任设备上启用。")
+            Text(tr("外设自动授权，桌面端无需配对令牌；Android 系统许可仍保留。", "Peripherals are authorized automatically. The desktop client does not need a token. Android permissions still apply."))
+            Text(tr("仅本机连接，本机其他应用也能访问，请仅在信任设备上启用。", "Local connections only. Other apps on this device can also connect, so enable this only on a trusted device."))
             Text(pointerStatus)
             UsbHostControls()
             UsbPeerControls()

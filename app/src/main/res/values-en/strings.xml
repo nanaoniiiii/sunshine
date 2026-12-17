@@ -1,0 +1,4 @@
+<resources>
+    <string name="controller_navigation_label">Sunshine controller navigation</string>
+    <string name="controller_navigation_description">Use a controller to move between controls, confirm actions and switch menus. Shows a focus outline and trigger shortcuts. Runs with the Sunshine service without intercepting keyboards or replacing other accessibility services.</string>
+</resources>

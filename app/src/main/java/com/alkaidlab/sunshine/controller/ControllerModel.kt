@@ -1,14 +1,23 @@
 package com.alkaidlab.sunshine.controller
 
 import kotlin.math.abs
+import com.alkaidlab.sunshine.i18n.tr
 
-enum class ControllerMode(val title: String) { NAVIGATION("导航"), MOUSE("鼠标"), NATIVE("游戏原生") }
-enum class ControllerAction(val title: String) {
-    CONFIRM("确定 / 鼠标点击"), BACK("系统返回"), HOME("系统主页"), RECENTS("最近任务"),
-    NOTIFICATIONS("下拉通知栏"), MENU("菜单"), POWER("系统电源菜单"),
-    UP("上"), DOWN("下"), LEFT("左"), RIGHT("右"),
-    PREVIOUS_MENU("上级菜单：向左切换"), NEXT_MENU("上级菜单：向右切换"),
-    MOUSE("切换鼠标 / 导航"), NATIVE("切换游戏原生 / 系统映射"), NAVIGATION("导航模式"), NONE("不执行")
+enum class ControllerMode(private val chinese: String, private val english: String) {
+    NAVIGATION("导航", "Navigation"), MOUSE("鼠标", "Mouse"), NATIVE("游戏原生", "Native gamepad");
+    val title get() = tr(chinese, english)
+}
+enum class ControllerAction(private val chinese: String, private val english: String) {
+    CONFIRM("确定 / 鼠标点击", "Confirm / Mouse click"), BACK("系统返回", "Back"),
+    HOME("系统主页", "Home"), RECENTS("最近任务", "Recents"),
+    NOTIFICATIONS("下拉通知栏", "Notifications"), MENU("菜单", "Menu"), POWER("系统电源菜单", "Power menu"),
+    UP("上", "Up"), DOWN("下", "Down"), LEFT("左", "Left"), RIGHT("右", "Right"),
+    PREVIOUS_MENU("上级菜单：向左切换", "Parent menu: switch left"),
+    NEXT_MENU("上级菜单：向右切换", "Parent menu: switch right"),
+    MOUSE("切换鼠标 / 导航", "Toggle mouse / navigation"),
+    NATIVE("切换游戏原生 / 系统映射", "Toggle native gamepad / system mapping"),
+    NAVIGATION("导航模式", "Navigation mode"), NONE("不执行", "Do nothing");
+    val title get() = tr(chinese, english)
 }
 
 /** GameStream/XInput button masks. Physical evdev is normalized to the same layout. */

@@ -1,7 +1,8 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 /** The platform explicitly refused the operation rather than throwing mid-transition. */
-internal class PanelPowerRequestRejected : IllegalStateException("系统未接受主屏电源请求")
+internal class PanelPowerRequestRejected : IllegalStateException(tr("系统未接受主屏电源请求", "Android did not accept the main-screen power request"))
 
 /** State changes are serialized by VirtualDisplayUserService. */
 internal class MainPanelPower(private val resolve: () -> (Boolean) -> Unit) {

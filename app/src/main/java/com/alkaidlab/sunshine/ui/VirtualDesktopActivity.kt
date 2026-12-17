@@ -1,5 +1,8 @@
 package com.alkaidlab.sunshine.ui
 
+import com.alkaidlab.sunshine.i18n.tr
+import com.alkaidlab.sunshine.i18n.SunshineLanguage
+
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ResolveInfo
@@ -108,7 +111,10 @@ class VirtualDesktopActivity : ComponentActivity() {
         val requested = intent.getStringExtra("desktop_page") ?: "resume"
         page = savedInstanceState?.getString("desktop_page")
             ?: if (requested == "resume") DesktopSessionCache.read(display).page else requested
-        setContent { SunshineTheme(darkTheme = true) { Desktop() } }
+        setContent {
+            val language by SunshineLanguage.state.collectAsState()
+            SunshineTheme(darkTheme = true) { key(language) { Desktop() } }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -183,11 +189,11 @@ class VirtualDesktopActivity : ComponentActivity() {
             if (result.applied) finish() else snacks.showSnackbar(result.message)
         } }
         fun launch(component: ComponentName) { scope.launch {
-            if (!runtime.launchVirtualApp(component.flattenToString())) snacks.showSnackbar("应用未能在此屏幕打开，请重试或从最近任务切换")
+            if (!runtime.launchVirtualApp(component.flattenToString())) snacks.showSnackbar(tr("应用未能在此屏幕打开，请重试或从最近任务切换", "Could not open the app on this display. Try again or switch from Recents."))
         } }
         fun settings(action: String) {
             val component = Intent(action).resolveActivity(packageManager)
-            if (component != null) launch(component) else scope.launch { snacks.showSnackbar("此设备没有对应的设置入口") }
+            if (component != null) launch(component) else scope.launch { snacks.showSnackbar(tr("此设备没有对应的设置入口", "This device does not offer that settings page")) }
         }
         fun select(index: Int, moveFocus: Boolean = true) {
             selected = index.coerceIn(0, (filtered.size - 1).coerceAtLeast(0))
@@ -249,14 +255,14 @@ class VirtualDesktopActivity : ComponentActivity() {
         }
         fun heroTitle(): String = when (page) {
             "apps" -> when {
-                zone == "tabs" && topIndex == 3 || zone == "search" -> "搜索应用"
-                zone == "tabs" && topIndex == 4 -> "系统设置"
-                else -> current?.loadLabel(packageManager)?.toString() ?: "Sunshine 桌面"
+                zone == "tabs" && topIndex == 3 || zone == "search" -> tr("搜索应用", "Search apps")
+                zone == "tabs" && topIndex == 4 -> tr("系统设置", "System settings")
+                else -> current?.loadLabel(packageManager)?.toString() ?: tr("Sunshine 桌面", "Sunshine desktop")
             }
             "tasks" -> tasks.getOrNull(taskSelected)?.second?.let { component ->
-                runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(component.packageName, 0)).toString() }.getOrDefault("最近任务")
-            } ?: "最近任务"
-            else -> listOf("网络设置", "显示设置", "声音设置", "系统设置", "刷新应用与任务").getOrNull(quickSelected) ?: "快捷控制"
+                runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(component.packageName, 0)).toString() }.getOrDefault(tr("最近任务", "Recents"))
+            } ?: tr("最近任务", "Recents")
+            else -> listOf(tr("网络设置", "Network settings"), tr("显示设置", "Display settings"), tr("声音设置", "Sound settings"), tr("系统设置", "System settings"), tr("刷新应用与任务", "Refresh apps and tasks")).getOrNull(quickSelected) ?: tr("快捷控制", "Quick controls")
         }
         LaunchedEffect(state.active, state.busy) {
             if (state.active) joinedSession = true
@@ -373,18 +379,18 @@ class VirtualDesktopActivity : ComponentActivity() {
             DesktopBackground(artwork, color)
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(top = 14.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = margin), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 20.dp)) {
-                    listOf("apps" to "应用", "tasks" to "最近任务", "quick" to "控制").forEachIndexed { index, (tab, title) ->
+                    listOf("apps" to tr("应用", "Apps"), "tasks" to tr("最近任务", "Recents"), "quick" to tr("控制", "Controls")).forEachIndexed { index, (tab, title) ->
                         DesktopButton(onClick = { focusTop(index); if (tab == "tasks") refresh++ }, modifier = Modifier.focusRequester(topFocus[index]).onFocusChanged { if (it.isFocused) showTop(index) }.tracked("tabs"), contentColor = if (page == tab) headerColor else headerColor.copy(alpha = .72f), contentPadding = PaddingValues(horizontal = if (compact) 6.dp else 10.dp, vertical = 5.dp)) {
                             Text(title, fontSize = if (compact) 18.sp else 22.sp, fontWeight = if (page == tab) FontWeight.SemiBold else FontWeight.Normal)
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    DesktopButton(onClick = { showTop(3); scope.launch { withFrameNanos { }; requestFocus { searchFieldFocus } } }, modifier = Modifier.size(44.dp).focusRequester(topFocus[3]).onFocusChanged { if (it.isFocused) showTop(3) }.tracked("tabs"), contentPadding = PaddingValues(0.dp)) { DesktopHeaderIcon(Icons.Default.Search, "搜索应用") }
-                    DesktopButton(onClick = { focusTop(4); settings(android.provider.Settings.ACTION_SETTINGS) }, modifier = Modifier.size(44.dp).focusRequester(topFocus[4]).onFocusChanged { if (it.isFocused) showTop(4) }.tracked("tabs"), contentPadding = PaddingValues(0.dp)) { DesktopHeaderIcon(Icons.Default.Settings, "系统设置") }
+                    DesktopButton(onClick = { showTop(3); scope.launch { withFrameNanos { }; requestFocus { searchFieldFocus } } }, modifier = Modifier.size(44.dp).focusRequester(topFocus[3]).onFocusChanged { if (it.isFocused) showTop(3) }.tracked("tabs"), contentPadding = PaddingValues(0.dp)) { DesktopHeaderIcon(Icons.Default.Search, tr("搜索应用", "Search apps")) }
+                    DesktopButton(onClick = { focusTop(4); settings(android.provider.Settings.ACTION_SETTINGS) }, modifier = Modifier.size(44.dp).focusRequester(topFocus[4]).onFocusChanged { if (it.isFocused) showTop(4) }.tracked("tabs"), contentPadding = PaddingValues(0.dp)) { DesktopHeaderIcon(Icons.Default.Settings, tr("系统设置", "System settings")) }
                     Text(clock, fontSize = if (compact) 18.sp else 24.sp, color = Color.White,
                         style = TextStyle(shadow = Shadow(Color(0xd0111724), Offset(1f, 1f), 4f)))
                 }
-                if (search && page == "apps") OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = margin).focusRequester(searchFieldFocus).tracked("search").background(Color.Black.copy(alpha = .48f), RoundedCornerShape(12.dp)), singleLine = true, label = { Text("搜索应用") })
+                if (search && page == "apps") OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = margin).focusRequester(searchFieldFocus).tracked("search").background(Color.Black.copy(alpha = .48f), RoundedCornerShape(12.dp)), singleLine = true, label = { Text(tr("搜索应用", "Search apps")) })
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (page == "apps") {
                     LazyRow(state = rail, contentPadding = PaddingValues(horizontal = margin, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top,
@@ -397,36 +403,36 @@ class VirtualDesktopActivity : ComponentActivity() {
                             LaunchedEffect(key) { icon = withContext(Dispatchers.Default) { runCatching { DesktopArtworkCache.get(key) { app.loadIcon(packageManager) } }.getOrNull() } }
                             Box(Modifier.size(tile).focusRequester(requester).tracked("rail").onFocusChanged { if (it.isFocused) { selected = index; selectedKey = key } }
                                 .clip(RoundedCornerShape(18.dp))
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "打开 ${app.loadLabel(packageManager)}") { selected = index; launch(ComponentName(app.activityInfo.packageName, app.activityInfo.name)) }, contentAlignment = Alignment.Center) {
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = tr("打开 ${app.loadLabel(packageManager)}", "Open ${app.loadLabel(packageManager)}")) { selected = index; launch(ComponentName(app.activityInfo.packageName, app.activityInfo.name)) }, contentAlignment = Alignment.Center) {
                                 icon?.let { Image(it.image, app.loadLabel(packageManager).toString(), Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                             }
                         }
                     }
-                    if (filtered.isEmpty() && !loading) Text(if (query.isBlank()) "未读取到应用，可以刷新或打开系统设置" else "没有匹配的应用", Modifier.padding(horizontal = margin), color = Color.White)
+                    if (filtered.isEmpty() && !loading) Text(if (query.isBlank()) tr("未读取到应用，可以刷新或打开系统设置", "No apps found. Refresh or open system settings.") else tr("没有匹配的应用", "No matching apps"), Modifier.padding(horizontal = margin), color = Color.White)
                     Spacer(Modifier.weight(1f))
                     Column(Modifier.padding(horizontal = margin).fillMaxWidth(if (compact) 1f else .75f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("SUNSHINE", fontSize = 12.sp, letterSpacing = 4.sp, color = headerColor.copy(alpha = .84f))
                         Text(heroTitle(), fontSize = if (compact) 30.sp else 42.sp, lineHeight = if (compact) 38.sp else 50.sp,
                             fontWeight = FontWeight.SemiBold, color = headerColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("你的应用，随时开始", fontSize = if (compact) 14.sp else 17.sp, color = headerColor.copy(alpha = .86f))
+                        Text(tr("你的应用，随时开始", "Your apps, ready to go"), fontSize = if (compact) 14.sp else 17.sp, color = headerColor.copy(alpha = .86f))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             DesktopButton(onClick = { current?.let { launch(ComponentName(it.activityInfo.packageName, it.activityInfo.name)) } }, enabled = current != null,
                                 modifier = Modifier.width(if (compact) 150.dp else 230.dp).height(52.dp).focusRequester(playFocus).tracked("actions").onFocusChanged { if (it.isFocused) actionIndex = 0 },
-                                containerColor = Color.White, contentColor = Color(0xff111724)) { Text("打开应用", fontSize = 17.sp) }
-                            DesktopButton(onClick = { focusTop(2) }, Modifier.size(64.dp, 52.dp).focusRequester(moreFocus).tracked("actions").onFocusChanged { if (it.isFocused) actionIndex = 1 }, borderColor = Color.White.copy(alpha = .5f)) { Icon(Icons.Default.MoreHoriz, "更多操作", tint = Color.White) }
+                                containerColor = Color.White, contentColor = Color(0xff111724)) { Text(tr("打开应用", "Open app"), fontSize = 17.sp) }
+                            DesktopButton(onClick = { focusTop(2) }, Modifier.size(64.dp, 52.dp).focusRequester(moreFocus).tracked("actions").onFocusChanged { if (it.isFocused) actionIndex = 1 }, borderColor = Color.White.copy(alpha = .5f)) { Icon(Icons.Default.MoreHoriz, tr("更多操作", "More actions"), tint = Color.White) }
                         }
                     }
                     Spacer(Modifier.height(if (compact) 18.dp else 30.dp))
                 } else if (page == "tasks") {
                     Text(heroTitle(), Modifier.padding(horizontal = margin), color = headerColor, fontSize = 26.sp)
-                    Text("此屏幕的最近任务", Modifier.padding(horizontal = margin), color = headerColor.copy(alpha = .8f), fontSize = 14.sp)
-                    if (tasks.isEmpty()) Text("还没有其他应用任务", Modifier.padding(horizontal = margin), color = headerColor.copy(alpha = .86f))
+                    Text(tr("此屏幕的最近任务", "Recent tasks on this display"), Modifier.padding(horizontal = margin), color = headerColor.copy(alpha = .8f), fontSize = 14.sp)
+                    if (tasks.isEmpty()) Text(tr("还没有其他应用任务", "No other app tasks yet"), Modifier.padding(horizontal = margin), color = headerColor.copy(alpha = .86f))
                     LazyVerticalGrid(GridCells.Fixed(columns), Modifier.weight(1f).padding(horizontal = margin), state = taskGrid, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         gridItemsIndexed(tasks, key = { _, item -> item.first }) { index, (id, component) ->
                             val label = remember(component) { runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(component.packageName, 0)).toString() }.getOrDefault(component.packageName) }
                             val icon = remember(component) { runCatching { packageManager.getApplicationInfo(component.packageName, 0).loadIcon(packageManager) }.getOrNull() }
                             val requester = remember(id) { FocusRequester().also { taskFocus[id] = it } }
-                            Box(Modifier.height(150.dp).fillMaxWidth().focusRequester(requester).onFocusChanged { if (it.isFocused) taskSelected = index }.tracked("tasks").border(1.dp, Color.White.copy(alpha = .45f), RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { taskSelected = index; scope.launch { if (!runtime.virtualDesktopAction("focus", id)) snacks.showSnackbar("任务已结束或无法切换，请刷新") } }) {
+                            Box(Modifier.height(150.dp).fillMaxWidth().focusRequester(requester).onFocusChanged { if (it.isFocused) taskSelected = index }.tracked("tasks").border(1.dp, Color.White.copy(alpha = .45f), RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { taskSelected = index; scope.launch { if (!runtime.virtualDesktopAction("focus", id)) snacks.showSnackbar(tr("任务已结束或无法切换，请刷新", "Task ended or could not be switched. Refresh to try again.")) } }) {
                                 icon?.let { Image(it.toBitmap(240, 240).asImageBitmap(), label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .86f)))))
                                 Text(label, Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 5.dp), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -438,18 +444,18 @@ class VirtualDesktopActivity : ComponentActivity() {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = margin), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(heroTitle(), fontSize = 28.sp, color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = .58f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
                         Text(adapter.detail, color = Color.White.copy(alpha = .86f), modifier = Modifier.background(Color.Black.copy(alpha = .48f), RoundedCornerShape(8.dp)).padding(8.dp))
-                        for ((index, pair) in listOf("网络设置" to android.provider.Settings.ACTION_WIFI_SETTINGS, "显示设置" to android.provider.Settings.ACTION_DISPLAY_SETTINGS, "声音设置" to android.provider.Settings.ACTION_SOUND_SETTINGS, "系统设置" to android.provider.Settings.ACTION_SETTINGS).withIndex()) {
+                        for ((index, pair) in listOf(tr("网络设置", "Network settings") to android.provider.Settings.ACTION_WIFI_SETTINGS, tr("显示设置", "Display settings") to android.provider.Settings.ACTION_DISPLAY_SETTINGS, tr("声音设置", "Sound settings") to android.provider.Settings.ACTION_SOUND_SETTINGS, tr("系统设置", "System settings") to android.provider.Settings.ACTION_SETTINGS).withIndex()) {
                             val (label, action) = pair
                             DesktopButton(onClick = { quickSelected = index; settings(action) }, Modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(quickFocus[index]).onFocusChanged { if (it.isFocused) quickSelected = index }.tracked("quick"), containerColor = Color.Black.copy(alpha = .56f), borderColor = Color.White.copy(alpha = .38f)) { Text(label, color = Color.White) }
                         }
-                        DesktopButton(onClick = { refresh++ }, Modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(quickFocus[4]).onFocusChanged { if (it.isFocused) quickSelected = 4 }.tracked("quick"), containerColor = Color.Black.copy(alpha = .56f), borderColor = Color.White.copy(alpha = .38f)) { Text("刷新应用与任务", color = Color.White) }
-                        Text("L3 切换鼠标 · R3 游戏原生\n游戏中：Start＋B 返回 · Start＋X 最近任务\n长按 Start＋Select 恢复导航并回主页", color = Color.White.copy(alpha = .9f), modifier = Modifier.background(Color.Black.copy(alpha = .55f), RoundedCornerShape(10.dp)).padding(9.dp))
+                        DesktopButton(onClick = { refresh++ }, Modifier.fillMaxWidth().heightIn(min = 56.dp).focusRequester(quickFocus[4]).onFocusChanged { if (it.isFocused) quickSelected = 4 }.tracked("quick"), containerColor = Color.Black.copy(alpha = .56f), borderColor = Color.White.copy(alpha = .38f)) { Text(tr("刷新应用与任务", "Refresh apps and tasks"), color = Color.White) }
+                        Text(tr("L3 切换鼠标 · R3 游戏原生\n游戏中：Start＋B 返回 · Start＋X 最近任务\n长按 Start＋Select 恢复导航并回主页", "L3: Mouse · R3: Native gamepad\nIn-game: Start + B: Back · Start + X: Recents\nHold Start + Select to return to navigation and Home"), color = Color.White.copy(alpha = .9f), modifier = Modifier.background(Color.Black.copy(alpha = .55f), RoundedCornerShape(10.dp)).padding(9.dp))
                         }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = margin), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (compact) "A 确定 · B 返回 · L3 鼠标" else "A 确定     B 返回     方向键 / 左摇杆 选择     L3 鼠标     R3 游戏原生", Modifier.weight(1f), fontSize = 12.sp, color = Color.White.copy(alpha = .9f))
-                    DesktopButton(onClick = { exit() }, enabled = !state.busy, modifier = Modifier.focusRequester(exitFocus).tracked("footer")) { Text("退出桌面", color = Color.White) }
+                    Text(if (compact) tr("A 确定 · B 返回 · L3 鼠标", "A Confirm · B Back · L3 Mouse") else tr("A 确定     B 返回     方向键 / 左摇杆 选择     L3 鼠标     R3 游戏原生", "A Confirm     B Back     D-pad / Left stick Select     L3 Mouse     R3 Native gamepad"), Modifier.weight(1f), fontSize = 12.sp, color = Color.White.copy(alpha = .9f))
+                    DesktopButton(onClick = { exit() }, enabled = !state.busy, modifier = Modifier.focusRequester(exitFocus).tracked("footer")) { Text(tr("退出桌面", "Exit desktop"), color = Color.White) }
                 }
             }
             if (frame != Rect.Zero) Canvas(Modifier.fillMaxSize()) {

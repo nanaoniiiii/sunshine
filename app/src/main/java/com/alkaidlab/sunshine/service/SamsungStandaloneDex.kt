@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import java.util.concurrent.TimeUnit
 
@@ -8,13 +9,13 @@ import java.util.concurrent.TimeUnit
 internal class SamsungStandaloneDex(private val context: Context) : AutoCloseable {
     private var owned = false
     fun start() {
-        check(supported()) { "此系统不支持平板主屏 DeX" }
+        check(supported()) { tr("此系统不支持平板主屏 DeX", "This system does not support DeX on the tablet display") }
         if (NativeDexMirror.activeDisplay(context) != null) return
-        check(!NativeDexMirror.hasExternalConnection(context)) { "请保留现有外屏 DeX 会话" }
-        val manager = context.getSystemService("desktopmode") ?: error("缺少三星桌面服务")
+        check(!NativeDexMirror.hasExternalConnection(context)) { tr("请保留现有外屏 DeX 会话", "Keep the current external-display DeX session open") }
+        val manager = context.getSystemService("desktopmode") ?: error(tr("缺少三星桌面服务", "Samsung desktop service is unavailable"))
         val state = manager.javaClass.getMethod("getDesktopModeState").invoke(manager)
         val enabled = state.javaClass.getMethod("getEnabled").invoke(state) as Int
-        check(enabled == 2) { "三星 DeX 正在切换，请稍后重试" }
+        check(enabled == 2) { tr("三星 DeX 正在切换，请稍后重试", "Samsung DeX is switching modes. Try again shortly.") }
         owned = true // A timeout still has to restore a transition we requested.
         request(true)
     }
@@ -35,7 +36,7 @@ internal class SamsungStandaloneDex(private val context: Context) : AutoCloseabl
             if (value.javaClass.getMethod("getEnabled").invoke(value) == 2) return
             Thread.sleep(100)
         }
-        error("平板 DeX 退出尚未完成，请在主机关闭 DeX")
+        error(tr("平板 DeX 退出尚未完成，请在主机关闭 DeX", "DeX is still active. Close DeX on the tablet."))
     }
     private fun request(enable: Boolean) {
         val process = ProcessBuilder("am", "broadcast", "--user", "0", "-a",
@@ -43,7 +44,7 @@ internal class SamsungStandaloneDex(private val context: Context) : AutoCloseabl
             "com.samsung.android.desktopmode.extra.DESKTOP_MODE_STATE", if (enable) "1" else "2", "--ei",
             "com.samsung.android.desktopmode.extra.DESKTOP_MODE_SOURCE", "3").redirectErrorStream(true).start()
         try {
-            check(process.waitFor(5, TimeUnit.SECONDS)) { "三星 DeX 切换请求超时" }
+            check(process.waitFor(5, TimeUnit.SECONDS)) { tr("三星 DeX 切换请求超时", "Samsung DeX mode switch timed out") }
             val result = process.inputStream.bufferedReader().readText()
             check(process.exitValue() == 0 && !result.contains("SecurityException")) { result.take(512) }
         } finally { process.destroy() }

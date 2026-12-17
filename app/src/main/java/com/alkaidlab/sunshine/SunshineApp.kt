@@ -1,6 +1,8 @@
 package com.alkaidlab.sunshine
 
 import android.app.Application
+import android.content.res.Configuration
+import com.alkaidlab.sunshine.i18n.SunshineLanguage
 import com.alkaidlab.sunshine.service.SunshineLogManager
 import com.alkaidlab.sunshine.service.SunshineRuntimeManager
 import rikka.shizuku.Shizuku
@@ -24,8 +26,14 @@ class SunshineApp : Application() {
         SunshineRuntimeManager.getInstance().onShizukuDisconnected()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        SunshineLanguage.initialize(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        SunshineLanguage.initialize(this)
         if (getProcessName().endsWith(":engine")) {
             com.alkaidlab.sunshine.engine.InputBroker.setContext(this)
             return

@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import dalvik.system.DexClassLoader
@@ -40,7 +41,7 @@ internal class SamsungLocalDex(private val context: Context) : AutoCloseable {
             if (current != null && originalDisplayId != null && current.displayId != originalDisplayId) return
             Thread.sleep(100)
         }
-        error("三星 DeX 正在结束上一次连接，请稍后重试")
+        error(tr("三星 DeX 正在结束上一次连接，请稍后重试", "Samsung DeX is still closing the previous connection. Try again shortly."))
     }
 
     companion object {
@@ -60,14 +61,14 @@ internal class SamsungLocalDex(private val context: Context) : AutoCloseable {
         @Synchronized private fun loadDeviceCrypto(context: Context) {
             loader?.let { PcCrypto.configure(it); return }
             val info = context.packageManager.getApplicationInfo("com.sec.android.app.dexonpc", 0)
-            check(info.flags and ApplicationInfo.FLAG_SYSTEM != 0) { "DeX for PC 必须是本机三星系统应用" }
-            check(android.os.Process.is64Bit()) { "本机 DeX 接收端暂需 64 位用户服务" }
+            check(info.flags and ApplicationInfo.FLAG_SYSTEM != 0) { tr("DeX for PC 必须是本机三星系统应用", "DeX for PC must be installed as a Samsung system app") }
+            check(android.os.Process.is64Bit()) { tr("本机 DeX 接收端暂需 64 位用户服务", "Local DeX requires a 64-bit user service") }
             val directory = Files.createTempDirectory(java.io.File("/data/local/tmp").toPath(), "sunshine-dex-").toFile()
             try {
                 ZipFile(info.sourceDir).use { apk ->
                     for (name in listOf("libc++_shared.so", "libCryptoppManager.so")) {
-                        val entry = apk.getEntry("lib/arm64-v8a/$name") ?: error("三星 DeX 缺少 $name")
-                        check(entry.size in 1..16_777_216) { "三星 DeX 库大小异常" }
+                        val entry = apk.getEntry("lib/arm64-v8a/$name") ?: error(tr("三星 DeX 缺少 $name", "Samsung DeX is missing $name"))
+                        check(entry.size in 1..16_777_216) { tr("三星 DeX 库大小异常", "Unexpected Samsung DeX library size") }
                         apk.getInputStream(entry).use { input -> directory.resolve(name).outputStream().use { input.copyTo(it) } }
                     }
                 }

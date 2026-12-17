@@ -15,5 +15,6 @@ interface IControllerService {
     boolean launchApp(String component, int displayId) = 10;
     int gamepadOnDisplay(int id, int displayId, int buttons, float lx, float ly, float rx, float ry, float lt, float rt) = 11;
     boolean keyOnDisplay(int code, int displayId) = 12;
+    void setUiLanguage(boolean english) = 13;
     void destroy() = 16777114;
 }

@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.viewmodel
 
+import com.alkaidlab.sunshine.i18n.tr
 import com.alkaidlab.sunshine.data.ConfigResponse
 
 /** Editable values live separately from the periodically refreshed server snapshot. */
@@ -11,11 +12,11 @@ data class SettingsDraft(val values: Map<String, String>) {
         for ((key, range) in listOf("max_stream_fps" to 15..240, "audio_buffer_ms" to 20..100,
             "min_bitrate" to 1000..150000, "max_bitrate" to 1000..150000,
             "virtual_screen_density" to 120..640, "port" to 1024..65530, "web_port" to 1024..65535)) {
-            if (this@SettingsDraft.values[key]?.toIntOrNull() !in range) put(key, "请输入 ${range.first}–${range.last} 范围内的整数")
+            if (this@SettingsDraft.values[key]?.toIntOrNull() !in range) put(key, tr("请输入 ${range.first}–${range.last} 范围内的整数", "Enter a whole number from ${range.first} to ${range.last}."))
         }
         val min = this@SettingsDraft.values["min_bitrate"]?.toIntOrNull()
         val max = this@SettingsDraft.values["max_bitrate"]?.toIntOrNull()
-        if (min != null && max != null && min > max) put("min_bitrate", "最小码率不能高于最大码率")
+        if (min != null && max != null && min > max) put("min_bitrate", tr("最小码率不能高于最大码率", "Minimum bitrate cannot exceed maximum bitrate."))
 
     }
     companion object {

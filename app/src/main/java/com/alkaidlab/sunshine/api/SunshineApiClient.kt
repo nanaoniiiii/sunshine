@@ -1,5 +1,7 @@
 package com.alkaidlab.sunshine.api
 
+import com.alkaidlab.sunshine.i18n.tr
+
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -20,9 +22,9 @@ object SunshineApiClient {
             .followSslRedirects(false)
             .addInterceptor { chain ->
                 val request = chain.request()
-                if (request.url.host != "127.0.0.1") throw java.io.IOException("管理接口只允许本机访问")
+                if (request.url.host != "127.0.0.1") throw java.io.IOException(tr("管理接口只允许本机访问", "The management API is available only on this device."))
                 val authorization = LocalApiAccess.authorization(request.url.port)
-                    ?: throw java.io.IOException("本机管理服务尚未就绪")
+                    ?: throw java.io.IOException(tr("本机管理服务尚未就绪", "The local management service is not ready."))
                 chain.proceed(request.newBuilder().header("Authorization", authorization).build())
             }
             .addInterceptor(HttpLoggingInterceptor().apply {

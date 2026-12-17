@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -58,7 +59,7 @@ class SunshineEngineClient(private val context: Context) {
     private fun bindEngine() {
         if (!enabled || connection != null) return
         if (HostRecoveryPolicy.waitForCooling(power.currentThermalStatus)) {
-            if (!waitingForCooling) SunshineLogManager.log("RECOVERY", "设备温度过高，降温后自动重连串流引擎")
+            if (!waitingForCooling) SunshineLogManager.log("RECOVERY", tr("设备温度过高，降温后自动重连串流引擎", "Device is too hot. The streaming engine will reconnect when it cools down."))
             waitingForCooling = true
             scheduleBind(5000)
             return

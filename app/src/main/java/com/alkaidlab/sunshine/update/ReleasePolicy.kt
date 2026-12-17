@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.update
 
+import com.alkaidlab.sunshine.i18n.tr
 import com.google.gson.JsonParser
 import java.net.URI
 import java.time.LocalDate
@@ -26,8 +27,8 @@ internal object ReleasePolicy {
     const val WEBSITE = "https://nanaoni.tech/updates/latest.json"
 
     fun downloadSources(release: ReleaseApk): List<DownloadSource> {
-        require(trustedAsset(release.tag, release.name, release.url)) { "下载地址不是本项目的发布文件" }
-        val official = DownloadSource("https://nanaoni.tech/downloads/${release.tag}/${release.name}", "官网")
+        require(trustedAsset(release.tag, release.name, release.url)) { tr("下载地址不是本项目的发布文件", "The download URL is not an official release asset for this project") }
+        val official = DownloadSource("https://nanaoni.tech/downloads/${release.tag}/${release.name}", tr("官网", "Official site"))
         val github = DownloadSource("https://github.com/$REPO/releases/download/${release.tag}/${release.name}", "GitHub")
         return if (release.url == official.url) listOf(official, github) else listOf(github, official)
     }
@@ -35,7 +36,7 @@ internal object ReleasePolicy {
     // The public release feed is independent of the unauthenticated REST quota.
     // It still lists releases rather than source commits, including previews.
     fun feedVersions(xml: String, current: String): List<Pair<String, String>> {
-        require(!xml.contains("<!DOCTYPE", true) && !xml.contains("<!ENTITY", true)) { "发布列表格式不正确" }
+        require(!xml.contains("<!DOCTYPE", true) && !xml.contains("<!ENTITY", true)) { tr("发布列表格式不正确", "Invalid release list format") }
         val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true; isExpandEntityReferences = false }
         val doc = factory.newDocumentBuilder().parse(xml.byteInputStream())
         val entries = doc.getElementsByTagNameNS("http://www.w3.org/2005/Atom", "entry")
@@ -83,14 +84,14 @@ internal object ReleasePolicy {
     /** A valid, up-to-date website manifest is authoritative; network/format errors may fall back to GitHub. */
     fun website(json: String, current: String, abis: List<String>): ReleaseApk? {
         val root = JsonParser.parseString(json).asJsonObject
-        require(root.get("schema_version")?.asInt == 1 && root.get("repository")?.asString == REPO) { "官网更新清单格式不正确" }
-        val release = root.getAsJsonObject("release") ?: error("官网更新清单缺少版本")
-        require(release.get("draft")?.asBoolean == false && release.get("published_at")?.takeUnless { it.isJsonNull }?.asString?.isNotBlank() == true) { "官网版本尚未发布" }
+        require(root.get("schema_version")?.asInt == 1 && root.get("repository")?.asString == REPO) { tr("官网更新清单格式不正确", "Invalid update manifest from the official site") }
+        val release = root.getAsJsonObject("release") ?: error(tr("官网更新清单缺少版本", "The official update manifest has no release"))
+        require(release.get("draft")?.asBoolean == false && release.get("published_at")?.takeUnless { it.isJsonNull }?.asString?.isNotBlank() == true) { tr("官网版本尚未发布", "The official release is not published yet") }
         val tag = release.get("tag_name").asString
-        val version = ReleaseVersion.parse(tag) ?: error("官网版本号不正确")
-        val installed = ReleaseVersion.parse(current) ?: error("本机版本号不正确")
+        val version = ReleaseVersion.parse(tag) ?: error(tr("官网版本号不正确", "Invalid release version on the official site"))
+        val installed = ReleaseVersion.parse(current) ?: error(tr("本机版本号不正确", "Invalid installed version"))
         if (version <= installed) return null
-        val assets = release.getAsJsonArray("assets") ?: error("官网更新清单缺少安装包")
+        val assets = release.getAsJsonArray("assets") ?: error(tr("官网更新清单缺少安装包", "The official update manifest has no installer"))
         return (abis.filter { it == "arm64-v8a" || it == "armeabi-v7a" }.distinct() + "universal").firstNotNullOfOrNull { abi ->
             assets.firstNotNullOfOrNull { element -> runCatching {
                 val asset = element.asJsonObject
@@ -103,7 +104,7 @@ internal object ReleasePolicy {
                 else ReleaseApk(tag, release.get("body")?.takeUnless { it.isJsonNull }?.asString.orEmpty().take(12000),
                     name, url, size, digest.removePrefix("sha256:").lowercase(), release.get("prerelease")?.asBoolean == true)
             }.getOrNull() }
-        } ?: error("官网没有适用于本机且可校验的安装包")
+        } ?: error(tr("官网没有适用于本机且可校验的安装包", "The official site does not have a verifiable installer for this device"))
     }
 
     /** Include published previews: this project distributes its device-tested candidates that way. */

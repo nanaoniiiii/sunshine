@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.components
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import android.hardware.usb.UsbManager
 import android.graphics.RectF
@@ -25,7 +26,7 @@ import com.alkaidlab.sunshine.usb.TouchpadGestures
 /** Focused control surface; never captures keys in a different application. */
 @Composable
 internal fun UsbHostControls() {
-    Text("点击触摸板获取焦点，可控制已开启的 Sunshine 第二屏")
+    Text(tr("点击触摸板获取焦点，可控制已开启的 Sunshine 第二屏", "Tap the touchpad to focus it and control the active Sunshine second screen."))
     AndroidView(factory = ::HostControlView, onRelease = { it.clearInput() },
         modifier = Modifier.fillMaxWidth().height(160.dp))
 }

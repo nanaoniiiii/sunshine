@@ -18,5 +18,6 @@ interface ISunshineDisplayController {
     boolean desktopAction(String action, int taskId) = 12;
     String configureDesktop(int width, int height, boolean samsungDex, IBinder owner, boolean fullscreen) = 13;
     String reconfigureDisplay(int width, int height, in Surface surface, boolean fullscreen) = 14;
+    void setUiLanguage(boolean english) = 15;
     void destroy() = 16777114;
 }

@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.update
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
@@ -19,9 +20,9 @@ internal object UpdateInstaller {
             .filter { it.activityInfo.exported && (it.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
         val preferred = listOf("com.google.android.packageinstaller", "com.android.packageinstaller", "com.samsung.android.packageinstaller")
         val selected = preferred.firstNotNullOfOrNull { pkg -> system.firstOrNull { it.activityInfo.packageName == pkg } }
-            ?: system.firstOrNull() ?: error("没有可用的系统安装器")
+            ?: system.firstOrNull() ?: error(tr("没有可用的系统安装器", "No Android package installer is available"))
         intent.component = ComponentName(selected.activityInfo.packageName, selected.activityInfo.name)
-        intent.clipData = ClipData.newRawUri("Sunshine 更新", uri)
+        intent.clipData = ClipData.newRawUri(tr("Sunshine 更新", "Sunshine update"), uri)
         return intent
     }
 }

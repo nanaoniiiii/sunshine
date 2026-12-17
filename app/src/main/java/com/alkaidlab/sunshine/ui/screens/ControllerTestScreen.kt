@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.screens
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.content.Context
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
@@ -41,37 +42,37 @@ fun ControllerTestScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { ControllerAdapter.refreshLive() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PagePadding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
-            TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text("返回实验室") }
-            PageHeader("手柄测试", "实时查看模式、输入和触发的操作")
+            TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text(tr("返回实验室", "Back to experimental features")) }
+            PageHeader(tr("手柄测试", "Controller test"), tr("实时查看模式、输入和触发的操作", "Inspect the current mode, inputs, and triggered actions"))
         }
-        item { SectionCard("适配器状态", Icons.Default.SportsEsports) {
-            Text(if (status.ready) "正在接管" else if (status.running) "等待输入服务" else "Sunshine 服务未启动", style = MaterialTheme.typography.titleLarge)
+        item { SectionCard(tr("适配器状态", "Adapter status"), Icons.Default.SportsEsports) {
+            Text(if (status.ready) tr("正在接管", "Taking over input") else if (status.running) tr("等待输入服务", "Waiting for input service") else tr("Sunshine 服务未启动", "Sunshine service is not running"), style = MaterialTheme.typography.titleLarge)
             Text(status.detail, color = TextSecondary)
-            Text("控件层级导航：${if (status.systemNavigation) "已连接" else "未连接"}\nRT 圆环来源：${status.frequentAppsSource}", color = TextSecondary)
-            Text("鼠标注入：${status.mouseInjection}", color = TextSecondary)
-            if (status.focusedControl.isNotBlank() || status.navigationResult.isNotBlank()) Text("当前焦点：${status.focusedControl}\n${status.navigationResult}", color = TextSecondary)
+            Text(tr("控件层级导航：${if (status.systemNavigation) "已连接" else "未连接"}\nRT 圆环来源：${status.frequentAppsSource}", "System UI navigation: ${if (status.systemNavigation) "Connected" else "Disconnected"}\nRT wheel source: ${status.frequentAppsSource}"), color = TextSecondary)
+            Text(tr("鼠标注入：${status.mouseInjection}", "Mouse injection: ${status.mouseInjection}"), color = TextSecondary)
+            if (status.focusedControl.isNotBlank() || status.navigationResult.isNotBlank()) Text(tr("当前焦点：${status.focusedControl}\n${status.navigationResult}", "Current focus: ${status.focusedControl}\n${status.navigationResult}"), color = TextSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ControllerMode.values().forEach { mode -> OutlinedButton(onClick = { ControllerAdapter.mode(mode) }, enabled = status.ready) { Text(mode.title) } }
             }
-            Text("L3：导航 ⇄ 鼠标　R3：系统映射 ⇄ 游戏原生\n主页：恢复系统映射并回主页", color = TextSecondary)
-            Text("LB / RB：上级菜单切换\nLT / RT 按下即打开：快捷操作 / 常用应用圆环\n按住保持，左右任一摇杆选中；松开扳机触发，居中松开取消", color = TextSecondary)
-            Text("物理输入报告：${status.physicalReports}　内核 → 映射：${status.kernelToMapperMs?.let { "$it ms" } ?: "等待输入"}　最大：${status.maxKernelToMapperMs?.let { "$it ms" } ?: "—"}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Text("时间统计只包含主机内核事件到映射处理，不含蓝牙、串流网络、游戏处理和画面显示。", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(tr("L3：导航 ⇄ 鼠标　R3：系统映射 ⇄ 游戏原生\n主页：恢复系统映射并回主页", "L3: Navigation ⇄ Mouse   R3: System mapping ⇄ Native game input\nHome: Restore system mapping and return Home"), color = TextSecondary)
+            Text(tr("LB / RB：上级菜单切换\nLT / RT 按下即打开：快捷操作 / 常用应用圆环\n按住保持，左右任一摇杆选中；松开扳机触发，居中松开取消", "LB / RB: Switch parent menus\nPress LT / RT for the Quick actions / Frequent apps wheel.\nHold the trigger, select with either stick, and release to activate. Release with the stick centered to cancel."), color = TextSecondary)
+            Text(tr("物理输入报告：${status.physicalReports}　内核 → 映射：${status.kernelToMapperMs?.let { "$it ms" } ?: "等待输入"}　最大：${status.maxKernelToMapperMs?.let { "$it ms" } ?: "—"}", "Physical reports: ${status.physicalReports}   Kernel → mapping: ${status.kernelToMapperMs?.let { "$it ms" } ?: "Waiting for input"}   Max: ${status.maxKernelToMapperMs?.let { "$it ms" } ?: "—"}"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(tr("时间统计只包含主机内核事件到映射处理，不含蓝牙、串流网络、游戏处理和画面显示。", "Timing covers host kernel events to mapping only, not Bluetooth, streaming, game processing, or display."), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         } }
-        if (live.isEmpty()) item { Text("连接手柄或在 Moonlight 接收端操作后，这里会显示实时状态。", color = TextSecondary) }
-        item { SectionCard("鼠标点击测试", Icons.Default.Mouse) {
-            Text("用 L3 进入鼠标模式，移动左摇杆到下方测试区，分别按 A、B，也可同时按住。数字来自测试区实际收到的 Android MotionEvent。", color = TextSecondary)
+        if (live.isEmpty()) item { Text(tr("连接手柄或在 Moonlight 接收端操作后，这里会显示实时状态。", "Connect a controller or use one in Moonlight to see live status here."), color = TextSecondary) }
+        item { SectionCard(tr("鼠标点击测试", "Mouse button test"), Icons.Default.Mouse) {
+            Text(tr("用 L3 进入鼠标模式，移动左摇杆到下方测试区，分别按 A、B，也可同时按住。数字来自测试区实际收到的 Android MotionEvent。", "Press L3 for Mouse mode, move the left stick into the test area, and press A and B separately or together. Counts come from Android MotionEvents received by the test area."), color = TextSecondary)
             val padColor = MaterialTheme.colorScheme.primaryContainer.toArgb()
             val labelColor = MaterialTheme.colorScheme.onPrimaryContainer.toArgb()
             AndroidView(factory = { context -> MouseEventProbeView(context) { event, channel ->
                 mouseProbe = mouseProbe.record(event, channel)
             } }, update = { it.setColors(padColor, labelColor) }, modifier = Modifier.fillMaxWidth().height(110.dp))
-            Text("主键按下 / 松开：${mouseProbe.primaryPresses} / ${mouseProbe.primaryReleases}　副键按下 / 松开：${mouseProbe.secondaryPresses} / ${mouseProbe.secondaryReleases}", color = TextSecondary)
-            Text("鼠标 DOWN / UP：${mouseProbe.downs} / ${mouseProbe.ups}　触屏点击：${mouseProbe.touchTaps}", color = TextSecondary)
-            Text("最近收到：${mouseProbe.lastEvent}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(tr("主键按下 / 松开：${mouseProbe.primaryPresses} / ${mouseProbe.primaryReleases}　副键按下 / 松开：${mouseProbe.secondaryPresses} / ${mouseProbe.secondaryReleases}", "Primary down / up: ${mouseProbe.primaryPresses} / ${mouseProbe.primaryReleases}   Secondary down / up: ${mouseProbe.secondaryPresses} / ${mouseProbe.secondaryReleases}"), color = TextSecondary)
+            Text(tr("鼠标 DOWN / UP：${mouseProbe.downs} / ${mouseProbe.ups}　触屏点击：${mouseProbe.touchTaps}", "Mouse DOWN / UP: ${mouseProbe.downs} / ${mouseProbe.ups}   Touch taps: ${mouseProbe.touchTaps}"), color = TextSecondary)
+            Text(tr("最近收到：${mouseProbe.lastEvent}", "Last event: ${mouseProbe.lastEvent}"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         } }
         items(live, key = { it.id }) { controller -> SectionCard(controller.name, Icons.Default.Gamepad) {
-            Text("当前模式：${controller.mode.title}", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+            Text(tr("当前模式：${controller.mode.title}", "Current mode: ${controller.mode.title}"), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = if (maxWidth < 380.dp) 4 else 5
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -87,21 +88,21 @@ fun ControllerTestScreen(onBack: () -> Unit) {
             }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                StickIndicator("左摇杆", controller.sample.lx, controller.sample.ly)
-                StickIndicator("右摇杆", controller.sample.rx, controller.sample.ry)
+                StickIndicator(tr("左摇杆", "Left stick"), controller.sample.lx, controller.sample.ly)
+                StickIndicator(tr("右摇杆", "Right stick"), controller.sample.rx, controller.sample.ry)
             }
             Text(String.format(Locale.ROOT, "LT %.2f     RT %.2f", controller.sample.lt, controller.sample.rt), color = TextSecondary)
         } }
         item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("最近触发的操作", style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = ControllerAdapter::clearTrace) { Text("清空记录") }
+            Text(tr("最近触发的操作", "Recent actions"), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = ControllerAdapter::clearTrace) { Text(tr("清空记录", "Clear history")) }
         } }
-        if (trace.isEmpty()) item { Text("按下按键、移动摇杆或切换模式开始测试。", color = TextSecondary) }
+        if (trace.isEmpty()) item { Text(tr("按下按键、移动摇杆或切换模式开始测试。", "Press a button, move a stick, or switch modes to start testing."), color = TextSecondary) }
         items(trace.asReversed()) { event ->
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("${event.input} → ${event.operation}", style = MaterialTheme.typography.titleMedium)
-                    Text("${event.device} · ${event.mode?.title ?: "系统"} · 运行 ${event.time / 1000}.${(event.time % 1000).toString().padStart(3, '0')} s", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text(tr("${event.device} · ${event.mode?.title ?: "系统"} · 运行 ${event.time / 1000}.${(event.time % 1000).toString().padStart(3, '0')} s", "${event.device} · ${event.mode?.title ?: "System"} · Runtime ${event.time / 1000}.${(event.time % 1000).toString().padStart(3, '0')} s"), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
         }
@@ -112,7 +113,7 @@ private data class MouseProbe(
     val primaryPresses: Int = 0, val primaryReleases: Int = 0,
     val secondaryPresses: Int = 0, val secondaryReleases: Int = 0,
     val downs: Int = 0, val ups: Int = 0, val touchTaps: Int = 0,
-    val lastEvent: String = "等待鼠标或触屏事件",
+    val lastEvent: String = tr("等待鼠标或触屏事件", "Waiting for mouse or touch events"),
 ) {
     fun record(event: MotionEvent, channel: String): MouseProbe {
         val action = event.actionMasked
@@ -127,7 +128,7 @@ private data class MouseProbe(
             MotionEvent.ACTION_CANCEL -> "CANCEL"
             else -> "action=$action"
         }
-        val buttonName = when (button) { MotionEvent.BUTTON_PRIMARY -> "主键"; MotionEvent.BUTTON_SECONDARY -> "副键"; else -> "$button" }
+        val buttonName = when (button) { MotionEvent.BUTTON_PRIMARY -> tr("主键", "Primary"); MotionEvent.BUTTON_SECONDARY -> tr("副键", "Secondary"); else -> "$button" }
         return copy(
             primaryPresses = primaryPresses + if (mouse && action == MotionEvent.ACTION_BUTTON_PRESS && button == MotionEvent.BUTTON_PRIMARY) 1 else 0,
             primaryReleases = primaryReleases + if (mouse && action == MotionEvent.ACTION_BUTTON_RELEASE && button == MotionEvent.BUTTON_PRIMARY) 1 else 0,
@@ -136,7 +137,7 @@ private data class MouseProbe(
             downs = downs + if (mouse && action == MotionEvent.ACTION_DOWN) 1 else 0,
             ups = ups + if (mouse && action == MotionEvent.ACTION_UP) 1 else 0,
             touchTaps = touchTaps + if (!mouse && action == MotionEvent.ACTION_UP) 1 else 0,
-            lastEvent = "$channel · ${if (mouse) "鼠标" else "触屏"} $actionName · actionButton=$buttonName · buttons=${event.buttonState}",
+            lastEvent = tr("$channel · ${if (mouse) "鼠标" else "触屏"} $actionName · actionButton=$buttonName · buttons=${event.buttonState}", "$channel · ${if (mouse) "Mouse" else "Touch"} $actionName · actionButton=$buttonName · buttons=${event.buttonState}"),
         )
     }
 }
@@ -145,7 +146,7 @@ private class MouseEventProbeView(context: Context, private val onEvent: (Motion
     private val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
     private var fillColor = android.graphics.Color.DKGRAY
     private var labelColor = android.graphics.Color.WHITE
-    init { isClickable = true; contentDescription = "鼠标按键接收测试区" }
+    init { isClickable = true; contentDescription = tr("鼠标按键接收测试区", "Mouse button input test area") }
     fun setColors(fill: Int, label: Int) { fillColor = fill; labelColor = label; invalidate() }
     override fun onDraw(canvas: AndroidCanvas) {
         paint.color = fillColor
@@ -154,7 +155,7 @@ private class MouseEventProbeView(context: Context, private val onEvent: (Motion
         paint.textAlign = AndroidPaint.Align.CENTER
         paint.textSize = 18f * resources.displayMetrics.scaledDensity
         val baseline = height / 2f - (paint.ascent() + paint.descent()) / 2f
-        canvas.drawText("A 主键 · B 副键", width / 2f, baseline, paint)
+        canvas.drawText(tr("A 主键 · B 副键", "A Primary · B Secondary"), width / 2f, baseline, paint)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         onEvent(event, "onTouchEvent")

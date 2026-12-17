@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.ui.viewmodel
 
+import com.alkaidlab.sunshine.i18n.tr
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
@@ -98,12 +99,12 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
         try {
             val response = api.saveConfig(batch.values)
             if (!response.isSuccessful || response.body()?.status != "true") {
-                _settingsSaveError.value = "自动保存失败，当前输入已保留。请重试。"
+                _settingsSaveError.value = tr("自动保存失败，当前输入已保留。请重试。", "Couldn't save changes automatically. Your edits are still here. Try again.")
                 return@withLock false
             }
             val confirmed = api.getConfig().takeIf { it.isSuccessful }?.body()
             if (confirmed == null) {
-                _settingsSaveError.value = "设置已提交，暂时无法确认保存结果。请重试。"
+                _settingsSaveError.value = tr("设置已提交，暂时无法确认保存结果。请重试。", "Settings were sent, but saving could not be confirmed. Try again.")
                 return@withLock false
             }
             applySettingsSnapshot(settingsAutosave.acknowledged(batch, confirmed))
@@ -113,7 +114,7 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             throw cancelled
         } catch (error: Exception) {
             SunshineLogManager.log("CONFIG_SAVE_ERR", "Cannot save settings: ${error.message}")
-            _settingsSaveError.value = "自动保存失败，当前输入已保留。请确认服务运行后重试。"
+            _settingsSaveError.value = tr("自动保存失败，当前输入已保留。请确认服务运行后重试。", "Couldn't save changes automatically. Your edits are still here. Make sure the service is running and try again.")
             false
         } finally {
             _configSaving.value = false
@@ -142,7 +143,7 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
                 _installedApps.value = pm.queryIntentActivities(intent, 0).map {
                     InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName)
                 }.distinctBy { it.packageName }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
-            } catch (_: Exception) { _installedAppsError.value = "无法读取本机应用列表，请重试" }
+            } catch (_: Exception) { _installedAppsError.value = tr("无法读取本机应用列表，请重试", "Couldn't load installed apps. Try again.") }
             finally { _appsLoading.value = false }
         }
     }
@@ -171,13 +172,13 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
                 val previous = _serviceStartup.value
                 val next = previous.copy(startOnBoot = enabled, keepAlive = if (enabled) true else previous.keepAlive,
                     instantConnect = enabled)
-                check(next.save(getApplication())) { "启动设置保存失败，请重试" }
+                check(next.save(getApplication())) { tr("启动设置保存失败，请重试", "Couldn't save startup settings. Try again.") }
                 _serviceStartup.value = next
                 if (enabled || SunshineService.isRunning)
                     SunshineService.start(getApplication(), automaticCapture = enabled)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                _instantConnectError.value = error.message ?: "设置失败，请重试"
+                _instantConnectError.value = error.message ?: tr("设置失败，请重试", "Couldn't save the setting. Try again.")
             } finally { _instantConnectSaving.value = false }
         }
     }
@@ -194,8 +195,8 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
                 // policy immediately, without stopping capture or active sessions.
                 if (SunshineService.isRunning || next.startOnBoot) try {
                     SunshineService.start(getApplication())
-                } catch (_: RuntimeException) { _statusMessage.value = "设置已保存，请从首页开启 Sunshine 服务" }
-            } else _statusMessage.value = "启动设置保存失败，请重试"
+                } catch (_: RuntimeException) { _statusMessage.value = tr("设置已保存，请从首页开启 Sunshine 服务", "Settings saved. Start the Sunshine service from Home.") }
+            } else _statusMessage.value = tr("启动设置保存失败，请重试", "Couldn't save startup settings. Try again.")
         }
     }
     fun setStreamDisplayMode(mode: com.alkaidlab.sunshine.service.StreamDisplayMode) {
@@ -365,16 +366,16 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     fun submitPin(pin: String) {
         val cleanPin = pin.trim()
         if (cleanPin.length != 4 || !cleanPin.all { it.isDigit() }) {
-            _statusMessage.value = "PIN 码必须为 4 位纯数字"
+            _statusMessage.value = tr("PIN 码必须为 4 位纯数字", "Enter a four-digit PIN.")
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             val ok = runtime.submitPin(cleanPin)
             if (ok) {
-                _statusMessage.value = "PIN 配对码已提交至引擎"
+                _statusMessage.value = tr("PIN 配对码已提交至引擎", "Pairing PIN sent.")
                 fetchClients()
             } else {
-                _statusMessage.value = "PIN 提交失败: 配对会话不存在或已超时"
+                _statusMessage.value = tr("PIN 提交失败: 配对会话不存在或已超时", "Couldn't send the PIN: the pairing session has expired or does not exist.")
             }
         }
     }
@@ -390,9 +391,9 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             try {
                 val resp = api.saveApp(appItem)
                 saved = resp.isSuccessful
-                if (saved) { _statusMessage.value = "应用入口已保存"; fetchApps() }
-                else _statusMessage.value = "保存应用失败，请重试"
-            } catch (_: Exception) { _statusMessage.value = "无法保存应用，请确认服务运行后重试" }
+                if (saved) { _statusMessage.value = tr("应用入口已保存", "App shortcut saved."); fetchApps() }
+                else _statusMessage.value = tr("保存应用失败，请重试", "Couldn't save the app. Try again.")
+            } catch (_: Exception) { _statusMessage.value = tr("无法保存应用，请确认服务运行后重试", "Couldn't save the app. Make sure the service is running and try again.") }
             finally {
                 _appSaving.value = false
                 withContext(Dispatchers.Main) { onSaved(saved) }
@@ -403,15 +404,15 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     fun launchApp(appItem: AppItem) {
         val cmd = appItem.cmd?.trim() ?: ""
         if (cmd.isEmpty()) {
-            _statusMessage.value = "已处于全局桌面镜像模式"
+            _statusMessage.value = tr("已处于全局桌面镜像模式", "Desktop mirroring is already active.")
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             val ok = runtime.launchAppByCommand(cmd)
             if (ok) {
-                _statusMessage.value = "已启动应用: ${appItem.name}"
+                _statusMessage.value = tr("已启动应用: ${appItem.name}", "Started ${appItem.name}.")
             } else {
-                _statusMessage.value = "无法启动 ${appItem.name}: 未找到对应包名 ($cmd)"
+                _statusMessage.value = tr("无法启动 ${appItem.name}: 未找到对应包名 ($cmd)", "Couldn't start ${appItem.name}: package not found ($cmd).")
             }
         }
     }
@@ -421,11 +422,11 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             try {
                 val resp = api.deleteApp(name)
                 if (resp.isSuccessful) {
-                    _statusMessage.value = "应用删除成功"
+                    _statusMessage.value = tr("应用删除成功", "App removed.")
                     fetchApps()
                 }
             } catch (e: Exception) {
-                _statusMessage.value = "删除失败: ${e.message}"
+                _statusMessage.value = tr("删除失败: ${e.message}", "Couldn't remove app: ${e.message}")
             }
         }
     }
@@ -435,11 +436,11 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             try {
                 val resp = api.renameClient(RenameClientRequest(uuid, newName))
                 if (resp.isSuccessful) {
-                    _statusMessage.value = "重命名成功"
+                    _statusMessage.value = tr("重命名成功", "Renamed.")
                     fetchClients()
                 }
             } catch (e: Exception) {
-                _statusMessage.value = "重命名失败: ${e.message}"
+                _statusMessage.value = tr("重命名失败: ${e.message}", "Couldn't rename: ${e.message}")
             }
         }
     }
@@ -449,11 +450,11 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             try {
                 val resp = api.unpairClient(UnpairClientRequest(uuid))
                 if (resp.isSuccessful) {
-                    _statusMessage.value = "已解除设备配对"
+                    _statusMessage.value = tr("已解除设备配对", "Device unpaired.")
                     fetchClients()
                 }
             } catch (e: Exception) {
-                _statusMessage.value = "解绑失败: ${e.message}"
+                _statusMessage.value = tr("解绑失败: ${e.message}", "Couldn't unpair: ${e.message}")
             }
         }
     }
@@ -463,11 +464,11 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
             try {
                 val resp = api.unpairAll()
                 if (resp.isSuccessful) {
-                    _statusMessage.value = "已解绑所有设备"
+                    _statusMessage.value = tr("已解绑所有设备", "All devices unpaired.")
                     fetchClients()
                 }
             } catch (e: Exception) {
-                _statusMessage.value = "解绑失败: ${e.message}"
+                _statusMessage.value = tr("解绑失败: ${e.message}", "Couldn't unpair: ${e.message}")
             }
         }
     }
@@ -475,12 +476,12 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     fun restartServer() {
         viewModelScope.launch {
             if (!persistSettings() || settingsAutosave.hasUnsavedEdits()) {
-                _statusMessage.value = "请先修正未保存的设置或重试自动保存"
+                _statusMessage.value = tr("请先修正未保存的设置或重试自动保存", "Fix unsaved settings or retry saving first.")
                 return@launch
             }
             try {
                 val response = api.restartServer()
-                _statusMessage.value = response.body()?.message ?: "重启请求失败"
+                _statusMessage.value = response.body()?.message ?: tr("重启请求失败", "Restart request failed.")
             } catch (_: Exception) {}
         }
     }

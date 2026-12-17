@@ -1,6 +1,7 @@
 package com.alkaidlab.sunshine.api
 
 import android.content.Context
+import com.alkaidlab.sunshine.i18n.tr
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -302,7 +303,7 @@ class SunshineApiServer(
         }
         SunshineRuntimeManager.getInstance().reloadConfig(context)
         SunshineLogManager.log("CONFIG", "Host settings and native bitrate bounds applied; encoder FPS/codec settings apply to new sessions")
-        jsonResponse(SimpleStatusResponse("true", "码率限制、画面调度与缓冲设置已应用；编码器选项和帧率在下次连接生效，编码模式需空闲重启"))
+        jsonResponse(SimpleStatusResponse("true", tr("码率限制、画面调度与缓冲设置已应用；编码器选项和帧率在下次连接生效，编码模式需空闲重启", "Bitrate limits, frame scheduling, and buffering have been applied. Encoder and frame-rate options take effect on the next connection. A change to the encoding mode needs a restart while idle.")))
     }
 
     private fun handleVideoControl(session: IHTTPSession): Response {
@@ -477,7 +478,7 @@ class SunshineApiServer(
         val scheduled = SunshineRuntimeManager.getInstance().restart()
         return jsonResponse(SimpleStatusResponse(
             if (scheduled) "true" else "false",
-            if (scheduled) "已请求后台重启；新连接进入时会取消" else "仍有连接或服务未启动，未执行重启"
+            if (scheduled) tr("已请求后台重启；新连接进入时会取消", "Restart requested. A new connection cancels it.") else tr("仍有连接或服务未启动，未执行重启", "Not restarted: a client is connected or the service is not running.")
         ))
     }
 

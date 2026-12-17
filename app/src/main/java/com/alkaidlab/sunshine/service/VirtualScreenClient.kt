@@ -4,6 +4,9 @@ import android.content.*
 import android.os.*
 import android.view.*
 import rikka.shizuku.Shizuku
+import com.alkaidlab.sunshine.i18n.SunshineLanguage
+import com.alkaidlab.sunshine.i18n.tr
+import kotlinx.coroutines.*
 
 data class VirtualScreenState(val active: Boolean = false, val busy: Boolean = false, val displayId: Int = -1,
     val width: Int = 0, val height: Int = 0, val mode: String = "desktop", val launcher: String = "", val error: String? = null,
@@ -45,7 +48,7 @@ class VirtualScreenClient(private val context: Context, private val disconnected
         object : VerifiedServiceBinding.Transport<ISunshineDisplayController> {
             private val registrations = java.util.IdentityHashMap<VerifiedServiceBinding.Callback<ISunshineDisplayController>, DisplayServiceRegistration>()
             override suspend fun prepare() {
-                check(PrivilegedShell.available()) { "创建虚拟屏需要 Shizuku 授权" }
+                check(PrivilegedShell.available()) { tr("创建虚拟屏需要 Shizuku 授权", "Virtual displays require Shizuku permission.") }
                 ShizukuServiceBootstrap.prepare(context)
             }
             override fun bind(callback: VerifiedServiceBinding.Callback<ISunshineDisplayController>) {
@@ -61,18 +64,28 @@ class VirtualScreenClient(private val context: Context, private val disconnected
         },
         alive = { it.asBinder().isBinderAlive },
         verify = { service ->
-            check(org.json.JSONObject(service.snapshot()).optInt("protocol_version") == 11) { "显示服务版本过旧，请重新绑定" }
+            check(org.json.JSONObject(service.snapshot()).optInt("protocol_version") == 11) { tr("显示服务版本过旧，请重新绑定", "The display service is out of date. Update Sunshine.") }
+            service.setUiLanguage(SunshineLanguage.isEnglish())
             service.attachOwner(owner)
         },
         onLost = disconnected
     )
     private val remote get() = binding.current
+    private val languageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    init {
+        languageScope.launch {
+            SunshineLanguage.state.collect { language ->
+                // Updating message text must not restart the live virtual screen.
+                runCatching { remote?.setUiLanguage(language.english) }
+            }
+        }
+    }
     suspend fun connect(): ISunshineDisplayController {
         return try {
             binding.connect()
         } catch (error: ServiceBindingTimeout) {
             ShizukuServiceBootstrap.invalidate()
-            throw IllegalStateException("Shizuku 显示服务未能启动。请打开 Shizuku／Stellar 管理器，取消其休眠或后台限制，返回 Sunshine 后重试；应用授权无需重置。", error)
+            throw IllegalStateException(tr("Shizuku 显示服务未能启动。请打开 Shizuku／Stellar 管理器，取消其休眠或后台限制，返回 Sunshine 后重试；应用授权无需重置。", "The Shizuku display service could not start. In Shizuku (Stellar), remove sleep or background restrictions, then return to Sunshine and try again. No need to grant permission again."), error)
         }
     }
     suspend fun create(width: Int, height: Int, density: Int, surface: Surface, mode: String, fps: Int, systemDesktop: Boolean, highRefresh: Boolean): Int =
@@ -92,6 +105,7 @@ class VirtualScreenClient(private val context: Context, private val disconnected
     fun motion(event: MotionEvent): Boolean = remote?.injectMotion(event) == true
     fun key(code: Int, down: Boolean, modifiers: Int): Boolean = remote?.injectKey(code, down, modifiers) == true
     fun release() {
+        languageScope.cancel()
         binding.close { service ->
             try { service.closeDisplay() } catch (_: Exception) {}
             try { service.destroy() } catch (_: Exception) {}
