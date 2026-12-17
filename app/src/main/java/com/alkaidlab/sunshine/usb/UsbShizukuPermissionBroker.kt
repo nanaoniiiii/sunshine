@@ -23,7 +23,7 @@ import rikka.shizuku.SystemServiceHelper
 /** Obtains only Sunshine's temporary Android grant for an eligible live USB attachment. */
 internal object UsbShizukuPermissionBroker {
     private fun enabled(context: Context): Boolean =
-        context.getSharedPreferences("usb_management", Context.MODE_PRIVATE).getBoolean("enabled", false)
+        UsbManagementConsent.isEnabled(context)
 
     private fun attached(manager: UsbManager, requested: UsbDevice): UsbDevice? =
         manager.deviceList[requested.deviceName]?.takeIf {

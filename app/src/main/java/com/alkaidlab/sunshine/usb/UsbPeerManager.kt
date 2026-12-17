@@ -44,7 +44,7 @@ internal object UsbPeerManager {
     @Volatile private var grant: Grant? = null
 
     private fun enabled(context: Context): Boolean =
-        context.getSharedPreferences("usb_management", Context.MODE_PRIVATE).getBoolean("enabled", false)
+        UsbManagementConsent.isEnabled(context)
 
     private fun permissionAction(context: Context) = context.packageName + ".USB_AUTO_PERMISSION"
 

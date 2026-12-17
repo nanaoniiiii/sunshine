@@ -39,7 +39,7 @@ object UsbGlobalPointerAdapter {
         if(wanted) handler.post(tick) else {disconnect();status.value="USB 全局触控板关闭"}
     } }
     fun stop() {handler.post{wanted=false;handler.removeCallbacks(tick);disconnect();status.value="USB 全局触控板关闭"}}
-    private fun enabled()=app?.getSharedPreferences("usb_management",Context.MODE_PRIVATE)?.getBoolean("enabled",false)==true
+    private fun enabled()=UsbManagementConsent.isEnabled(app)
     private fun identities():IntArray = app?.let {UsbDapProbe.manager(it)?.deviceList?.values?.map { d ->
         ((d.vendorId and 0xffff) shl 16) or (d.productId and 0xffff)
     }?.distinct()?.toIntArray()} ?: intArrayOf()

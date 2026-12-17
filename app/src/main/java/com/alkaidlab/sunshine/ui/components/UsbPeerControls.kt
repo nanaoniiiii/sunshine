@@ -85,8 +85,7 @@ internal fun UsbPeerControls() {
                                 val current = runtime.virtualScreenState.value
                                 if (current.active && !current.busy && current.displayId == target.displayId &&
                                     current.displayId != view.display?.displayId && view.hasWindowFocus() &&
-                                    context.getSharedPreferences("usb_management", android.content.Context.MODE_PRIVATE)
-                                        .getBoolean("enabled", false)) runtime.pasteAndroidClipboard()
+                                    com.alkaidlab.sunshine.usb.UsbManagementConsent.isEnabled(context)) runtime.pasteAndroidClipboard()
                             }
                             status = "已写入剪贴板并向第二屏发送粘贴键；目标应用若不支持，请手动粘贴"
                         }

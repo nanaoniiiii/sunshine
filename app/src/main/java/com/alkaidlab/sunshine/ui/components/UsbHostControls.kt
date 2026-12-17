@@ -62,7 +62,7 @@ private class HostControlView(context: Context) : View(context) {
     }
 
     private fun canRoute(): Boolean = UsbInputPolicy.mayRoute(
-        context.getSharedPreferences("usb_management", Context.MODE_PRIVATE).getBoolean("enabled", false),
+        com.alkaidlab.sunshine.usb.UsbManagementConsent.isEnabled(context),
         isShown && hasWindowFocus(), display?.displayId ?: -1, runtime.sourceDisplayId
     )
 

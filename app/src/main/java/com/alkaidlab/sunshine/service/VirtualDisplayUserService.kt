@@ -77,8 +77,13 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         require(mode == "desktop")
         check(surface.isValid)
         val nativeSamsung = systemDesktop && Build.MANUFACTURER.equals("samsung", true)
-        if (!(nativeSamsung && NativeDexMirror.activeDisplay(shell) != null))
-            requireDisplayUserUnlocked(shell, "请先解锁主机，再创建虚拟屏")
+        try {
+            if (!(nativeSamsung && NativeDexMirror.activeDisplay(shell) != null))
+                requireDisplayUserUnlocked(shell, "请先解锁主机，再创建虚拟屏")
+        } catch (error: Exception) {
+            android.util.Log.e("SunshineVirtualScreen", "Desktop unlock/display preflight failed", error)
+            throw error
+        }
         // A prepared local receiver must survive the switch from primary capture to its DeX mirror.
         val preparedLocal = localDex
         val preparedStandalone = standaloneDex
@@ -90,10 +95,14 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         dexSize = null
         settingsChanged = false
         val preparedDetail = dexRouteDetail
-        try { closeDisplay() } finally {
+        try { closeDisplay() } catch (error: Exception) {
+            android.util.Log.e("SunshineVirtualScreen", "Desktop previous-display cleanup failed", error)
+            throw error
+        } finally {
             localDex = preparedLocal; standaloneDex = preparedStandalone; dexSize = preparedSize
             settingsChanged = preparedSettings; dexRouteDetail = preparedDetail; dexDefaultSize = preparedDefaultSize
         }
+        var stage = "prepare"
         try {
             this.mode = mode
             desktopDensity = density
@@ -149,14 +158,17 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
             )
             displayOptions = options
             if (!options.trusted) details.add("当前系统已使用兼容虚拟屏模式")
+            stage = "virtual display allocation"
             display = createSurfaceDisplay(width, height, density, surface, options.flags)
                 ?: error("系统未创建虚拟屏")
+            stage = "wake-lock and owner setup"
             attachOwner(owner)
             wake = (shell.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "Sunshine:VirtualScreen").apply { acquire() }
             virtualWake = (shell.createDisplayContext(display!!.display).getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "Sunshine:VirtualDisplayAwake").apply { acquire() }
             val id = display!!.display.displayId
+            stage = "launch secondary home"
             if (systemDesktop) {
                 check(startSystemDesktop(id)) { "本机没有可用的系统第二屏桌面，请选择全屏 Sunshine 模式" }
                 if (dexRequested) details.add("使用系统次级主页，当前不是原生 DeX")
@@ -168,6 +180,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
                 details.add("此系统未提供虚拟屏刷新率请求接口，保留系统显示模式")
             return id
         } catch (e: Throwable) {
+            android.util.Log.e("SunshineVirtualScreen", "Desktop creation failed during " + stage, e)
             try { closeDisplay() } catch (cleanup: Exception) { e.addSuppressed(cleanup) }
             throw IllegalStateException(DisplayFailureMessage.from(e), e)
         }

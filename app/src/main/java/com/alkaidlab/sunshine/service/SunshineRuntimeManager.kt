@@ -569,6 +569,8 @@ class SunshineRuntimeManager private constructor() {
         val systemDesktop = props["virtual_screen_desktop"] == "system"
         val samsungDex = systemDesktop && Build.MANUFACTURER.equals("samsung", true)
         val highRefresh = props["experimental_desktop_high_refresh"] == "true"
+        var detachedPhysicalCapture: VirtualDisplay? = null
+        var originalPhysicalSurface: Surface? = null
         _virtualScreenState.value = VirtualScreenState(busy = true, width = width, height = height, mode = mode)
         try {
             val client = displayClient()
@@ -617,7 +619,10 @@ class SunshineRuntimeManager private constructor() {
                 _streamDisplayMode.value == StreamDisplayMode.FULLSCREEN) })
             val captureWidth = if (samsungDex) ready.optInt("native_dex_width").takeIf { it in 1..8192 } ?: width else width
             val captureHeight = if (samsungDex) ready.optInt("native_dex_height").takeIf { it in 1..8192 } ?: height else height
-            virtualDisplay?.release(); virtualDisplay = null
+            val physical = checkNotNull(virtualDisplay) { "Physical capture is not available" }
+            originalPhysicalSurface = physical.surface
+            detachedPhysicalCapture = physical
+            physical.surface = null
             val surface = frameDispatcher.resizeCaptureSync(captureWidth, captureHeight) ?: error("无法切换虚拟屏采集画布")
             val id = withContext(Dispatchers.IO) { client.create(captureWidth, captureHeight, density, surface, mode, refreshRate, systemDesktop, highRefresh) }
             val created = org.json.JSONObject(client.snapshot())
@@ -642,11 +647,14 @@ class SunshineRuntimeManager private constructor() {
             FullscreenDisplay.Result(true, if (snapshot.optBoolean("system_dex_mirror"))
                 "已开始串流 $captureWidth × $captureHeight · $description" else "已创建 $captureWidth × $captureHeight 虚拟屏 · $description")
         } catch (error: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) { try { virtualScreenClient?.close() } catch (_: Exception) {} }
             val message = DisplayFailureMessage.from(error)
-            _virtualScreenState.value = VirtualScreenState(busy = true, error = message)
-            if (mode == "desktop") restorePhysicalCapture()
             SunshineLogManager.log("VIRTUAL_SCREEN_ERR", message)
+            android.util.Log.e("SunshineVirtualScreen", "Desktop/display switch failed", error)
+            _virtualScreenState.value = VirtualScreenState(busy = true, error = message)
+            val disconnected = withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { virtualScreenClient?.close(); Unit }
+            }
+            detachedPhysicalCapture?.let { recoverPhysicalCapture(disconnected, it, originalPhysicalSurface) }
             FullscreenDisplay.Result(false, "虚拟屏未创建：$message")
         } finally {
             preparingLocalDex = false
@@ -654,16 +662,34 @@ class SunshineRuntimeManager private constructor() {
         }
     }
 
-    private fun restorePhysicalCapture() {
-        frameDispatcher.setVirtualSource(false)
-        val mp = mediaProjection ?: return
+    @Synchronized
+    private fun restorePhysicalCapture(expected: VirtualDisplay? = null, originalSurface: Surface? = null) {
+        // Full projection teardown can run while the secondary-display binder call
+        // is suspended. Do not recreate or reauthorize an ended capture session.
+        if (activeSessions.isEmpty() || (expected != null && virtualDisplay !== expected)) return
+        val physical = checkNotNull(virtualDisplay) { "Physical capture is no longer available" }
+        check(mediaProjection != null) { "Screen recording permission is no longer available" }
         val dimensions = displayCaptureSize(lastWidth, lastHeight)
-        val surface = frameDispatcher.resizeCaptureSync(dimensions[0], dimensions[1]) ?: return
-        virtualDisplay?.release()
-        virtualDisplay = mp.createVirtualDisplay("SunshineVirtualDisplay", dimensions[0], dimensions[1],
-            context?.resources?.displayMetrics?.densityDpi ?: 300, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+        val width = dimensions[0]
+        val height = dimensions[1]
+        val surface = PhysicalCaptureSurface.select(
+            originalSurface ?: physical.surface,
+            frameDispatcher.captureSurfaceForSize(width, height),
+        ) { checkNotNull(frameDispatcher.resizeCaptureSync(width, height)) { "Cannot restore physical capture surface" } }
+        physical.resize(width, height, context?.resources?.displayMetrics?.densityDpi ?: 300)
+        physical.surface = surface
+        frameDispatcher.setVirtualSource(false)
         frameDispatcher.sourceRotation = captureDisplayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
-        engineClient?.configureCanvas(dimensions[0], dimensions[1], autoRotateEnabled, rotationCompatEnabled)
+        engineClient?.configureCanvas(width, height, autoRotateEnabled, rotationCompatEnabled)
+    }
+
+    private fun recoverPhysicalCapture(disconnected: Result<Unit>, expected: VirtualDisplay? = null, original: Surface? = null) {
+        val failure = runCatching {
+            disconnected.getOrThrow()
+            restorePhysicalCapture(expected, original)
+        }.exceptionOrNull() ?: return
+        SunshineLogManager.log("VIRTUAL_SCREEN_ROLLBACK_ERR", DisplayFailureMessage.from(failure))
+        android.util.Log.e("SunshineVirtualScreen", "Physical capture rollback failed", failure)
     }
 
     suspend fun exitVirtualScreen(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
@@ -680,7 +706,10 @@ class SunshineRuntimeManager private constructor() {
         } catch (e: Exception) {
             _virtualScreenState.value = if (previous.mode == "screen_off") previous.copy(busy = true, error = e.message)
                 else VirtualScreenState(busy = true, error = e.message)
-            if (previous.mode == "desktop") try { restorePhysicalCapture() } catch (_: Exception) {}
+            if (previous.mode == "desktop") {
+                val disconnected = withContext(Dispatchers.IO) { runCatching { virtualScreenClient?.close(); Unit } }
+                recoverPhysicalCapture(disconnected)
+            }
             FullscreenDisplay.Result(false, "虚拟屏退出时出现问题：${e.message}")
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
@@ -713,10 +742,9 @@ class SunshineRuntimeManager private constructor() {
         val alreadySaved = restorePrefs?.contains("original") == true
         try {
             check(activeSessions.isNotEmpty()) { "连接已结束" }
-            // Reconnect capture to the phone before blanking its physical panel.
+            // Detach the secondary producer before reconnecting physical capture.
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
                 launcher = "手机主屏（保留虚拟屏）")
-            restorePhysicalCapture()
             val fit = withContext(Dispatchers.IO) {
                 val backend = fullscreenBackend(rememberOriginal = true)
                 physicalBefore = backend.snapshot()
@@ -726,6 +754,7 @@ class SunshineRuntimeManager private constructor() {
             }
             check(fit.applied) { fit.message }
             check(withContext(Dispatchers.IO) { displayClient().action("leave") }) { "未能返回手机主屏" }
+            restorePhysicalCapture()
             _virtualScreenState.value = previous.copy(busy = true, mode = "screen_off", displayId = Display.DEFAULT_DISPLAY,
                 launcher = "手机主屏（保留虚拟屏）", mainPanelOff = true)
             SunshineLogManager.log("VIRTUAL_HOME_EXIT", "Secondary HOME released; primary captured fullscreen with retained display and panel off")
@@ -733,13 +762,13 @@ class SunshineRuntimeManager private constructor() {
         } catch (error: Exception) {
             // A capture switch failure must never advertise an old secondary
             // display while the dispatcher is already mirroring the primary.
-            withContext(Dispatchers.IO) { runCatching { virtualScreenClient?.close() } }
+            val disconnected = withContext(Dispatchers.IO) { runCatching { virtualScreenClient?.close(); Unit } }
             _virtualScreenState.value = VirtualScreenState(busy = true, error = error.message)
             val restored = withContext(Dispatchers.IO) {
                 physicalBefore?.let { FullscreenDisplay.restore(it, fullscreenBackend()) } ?: true
             }
             if (restored && !alreadySaved) restorePrefs?.edit()?.remove("original")?.commit()
-            runCatching { restorePhysicalCapture() }
+            recoverPhysicalCapture(disconnected)
             FullscreenDisplay.Result(false, if (restored) error.message ?: "退出桌面失败"
                 else "退出桌面失败，原主屏显示设置未恢复，请检查 Shizuku")
         } finally {
@@ -860,9 +889,14 @@ class SunshineRuntimeManager private constructor() {
                     val size = displayCaptureSize(session.width, session.height)
                     val inputSurface = frameDispatcher.start(size[0], size[1])
                     val density = context?.resources?.displayMetrics?.densityDpi ?: 300
-                    virtualDisplay?.release()
-                    virtualDisplay = mp.createVirtualDisplay("SunshineVirtualDisplay", size[0], size[1], density,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null)
+                    val reusable = virtualDisplay
+                    if (reusable != null) {
+                        reusable.resize(size[0], size[1], density)
+                        reusable.surface = inputSurface
+                    } else {
+                        virtualDisplay = mp.createVirtualDisplay("SunshineVirtualDisplay", size[0], size[1], density,
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, inputSurface, null, null)
+                    }
                     SunshineLogManager.log("VD", "VirtualDisplay captures ${size[0]}x${size[1]} display pixels; client=${session.width}x${session.height} @ ${density}dpi")
                 }
                 syncCaptureSize()
@@ -1632,7 +1666,7 @@ class SunshineRuntimeManager private constructor() {
     private data class PendingRemoteText(val text: String, val sessions: Set<Long>, val display: Int, val current: () -> Boolean)
 
     private fun usbTextEnabled(): Boolean =
-        context?.getSharedPreferences("usb_management", Context.MODE_PRIVATE)?.getBoolean("enabled", false) == true
+        com.alkaidlab.sunshine.usb.UsbManagementConsent.isEnabled(context)
 
     fun handleRemoteText(value: String, current: () -> Boolean = { true }) {
         val sessions = activeSessionsFlow.value.map { it.videoThreadId }.toSet()

@@ -39,7 +39,7 @@ class UsbDefaultHandlerActivity : Activity() {
         try {
             if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED ||
                 !UsbDefaultHandler.enabled(this) ||
-                !getSharedPreferences("usb_management", Context.MODE_PRIVATE).getBoolean("enabled", false)) return
+                !UsbManagementConsent.isEnabled(this)) return
             val attached = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
             } else {
