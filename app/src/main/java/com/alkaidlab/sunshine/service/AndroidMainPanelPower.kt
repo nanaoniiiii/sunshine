@@ -1,5 +1,6 @@
 package com.alkaidlab.sunshine.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
@@ -93,7 +94,11 @@ internal class AndroidMainPanelPower(private val shell: Context) {
 
     // The Android 14+ physical-display APIs moved into a system-server jar. A regular
     // application or boot classloader cannot see them, and their JNI lives in android_servers.
+    // Lint assumes reflection from the targetSdk application. This compatibility branch
+    // runs in the already-authorized Shizuku shell/root service and fails closed if unavailable.
+    @SuppressLint("BlockedPrivateApi")
     private fun loadServerDisplayControl(): Class<*> {
+        check(Process.myUid() == 2000 || Process.myUid() == 0) { "Display compatibility requires the authorized shell service" }
         val classPath = System.getenv("SYSTEMSERVERCLASSPATH")?.takeIf { it.isNotBlank() }
             ?: "/system/framework/services.jar".takeIf { File(it).isFile }
             ?: error("无法读取系统显示服务类路径")
