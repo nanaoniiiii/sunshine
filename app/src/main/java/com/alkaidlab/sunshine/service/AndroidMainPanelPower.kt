@@ -15,7 +15,7 @@ internal class AndroidMainPanelPower(private val shell: Context) {
     private val surfaceControl by lazy { Class.forName("android.view.SurfaceControl") }
     private val serverDisplayControl by lazy { loadServerDisplayControl() }
 
-    fun resolve(): (Boolean) -> Unit {
+    fun resolve(allowLogicalPower: Boolean = false): (Boolean) -> Unit {
         val failures = mutableListOf<Throwable>()
         fun attempt(resolve: () -> ((Boolean) -> Unit)): ((Boolean) -> Unit)? = try {
             resolve()
@@ -27,20 +27,17 @@ internal class AndroidMainPanelPower(private val shell: Context) {
             null
         }
 
-        // Android 15+ can request the power state by logical display ID instead of a SurfaceFlinger token.
-        if (Build.VERSION.SDK_INT >= 35 &&
-            (Process.myUid() == 0 || shell.checkSelfPermission("android.permission.MANAGE_DISPLAYS") ==
-                PackageManager.PERMISSION_GRANTED)) {
-            attempt(::resolveDisplayManager)?.let { return it }
-        }
-        // Some OEMs retain the pre-14 entry points, even on newer versions.
+        // Blank the physical panel without telling Android to put logical display 0
+        // to sleep. Putting display 0 to sleep also halts its capture and input on HyperOS.
         attempt { resolveSurfaceControl(surfaceControl) }?.let { return it }
         if (Build.VERSION.SDK_INT >= 34) {
             attempt { resolveSurfaceControl(serverDisplayControl) }?.let { return it }
-        } else if (failures.lastOrNull() is NoSuchMethodException) {
-            // Some older OEM builds only expose the default-display token. Do not
-            // let a legacy lookup obscure diagnostics on Android 14+.
-            attempt(::resolveLegacyDefaultToken)?.let { return it }
+        }
+        // Logical power is acceptable only when a separate display is being captured.
+        if (allowLogicalPower && Build.VERSION.SDK_INT >= 35 &&
+            (Process.myUid() == 0 || shell.checkSelfPermission("android.permission.MANAGE_DISPLAYS") ==
+                PackageManager.PERMISSION_GRANTED)) {
+            attempt(::resolveDisplayManager)?.let { return it }
         }
         val preferred = failures.lastOrNull()
         throw IllegalStateException("当前系统无法控制主屏面板：${preferred?.let(DisplayFailureMessage::from) ?: "没有兼容接口"}",
@@ -50,6 +47,11 @@ internal class AndroidMainPanelPower(private val shell: Context) {
     private fun resolveDisplayManager(): (Boolean) -> Unit {
         val type = Class.forName("android.hardware.display.DisplayManagerGlobal")
         val manager = checkNotNull(type.getMethod("getInstance").invoke(null))
+        // Logical display 0 can be reassigned to another physical panel.
+        val originalPanel = readMainPanelSnapshot()?.identity
+        fun checkRequest(on: Boolean, accepted: Boolean) {
+            verifyPanelPowerRequest(on, accepted, originalPanel, ::readMainPanelSnapshot)
+        }
         // Android 16 replaced the boolean API with an explicit display state. UNKNOWN
         // restores the power state DisplayManager was already managing (not a forced ON).
         val requestState = try {
@@ -58,12 +60,32 @@ internal class AndroidMainPanelPower(private val shell: Context) {
         if (requestState != null) {
             return { on ->
                 val state = if (on) Display.STATE_UNKNOWN else Display.STATE_OFF
-                if (requestState.invoke(manager, Display.DEFAULT_DISPLAY, state) != true) throw PanelPowerRequestRejected()
+                checkRequest(on, requestState.invoke(manager, Display.DEFAULT_DISPLAY, state) == true)
             }
         }
         val request = type.getMethod("requestDisplayPower", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-        return { on -> if (request.invoke(manager, Display.DEFAULT_DISPLAY, on) != true) throw PanelPowerRequestRejected() }
+        return { on -> checkRequest(on, request.invoke(manager, Display.DEFAULT_DISPLAY, on) == true) }
     }
+
+    // Bypass the process-side DisplayInfo cache for a post-request snapshot.
+    private fun readMainPanelSnapshot(): MainPanelPowerSnapshot? = runCatching {
+        val serviceManager = Class.forName("android.os.ServiceManager")
+        val binder = serviceManager.getMethod("getService", String::class.java).invoke(null, "display")
+        val serviceType = Class.forName("android.hardware.display.IDisplayManager")
+        val stub = Class.forName("android.hardware.display.IDisplayManager\$Stub")
+        val service = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+        val info = serviceType.getMethod("getDisplayInfo", Int::class.javaPrimitiveType)
+            .invoke(service, Display.DEFAULT_DISPLAY) ?: return@runCatching null
+        val type = info.javaClass
+        val identity = (type.getField("uniqueId").get(info) as? String)
+            ?.takeIf { it.startsWith("local:") && it.length > "local:".length }
+            ?: return@runCatching null
+        MainPanelPowerSnapshot(
+            identity,
+            type.getField("state").getInt(info) == Display.STATE_ON,
+            type.getField("committedState").getInt(info) == Display.STATE_ON,
+        )
+    }.getOrNull()
 
     private fun resolveSurfaceControl(tokens: Class<*>): (Boolean) -> Unit {
         val ids = tokens.getMethod("getPhysicalDisplayIds").invoke(null) as LongArray

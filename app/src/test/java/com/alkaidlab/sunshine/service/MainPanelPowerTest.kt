@@ -73,6 +73,27 @@ class MainPanelPowerTest {
         assertEquals(listOf(7 to false, 7 to false, 7 to true), changes)
     }
 
+    @Test fun rejectedRestoreSucceedsOnlyWhenTheSamePanelIsAlreadyCommittedOn() {
+        val on = MainPanelPowerSnapshot("local:50", isOn = true, isCommittedOn = true)
+        verifyPanelPowerRequest(true, false, "local:50") { on }
+
+        for (snapshot in listOf(null, on.copy(isOn = false), on.copy(isCommittedOn = false),
+            on.copy(identity = "local:54"))) {
+            assertThrows(PanelPowerRequestRejected::class.java) {
+                verifyPanelPowerRequest(true, false, "local:50") { snapshot }
+            }
+        }
+        assertThrows(PanelPowerRequestRejected::class.java) {
+            verifyPanelPowerRequest(true, false, null) { on }
+        }
+    }
+
+    @Test fun rejectedBlankNeverUsesTheRestoreFallback() {
+        assertThrows(PanelPowerRequestRejected::class.java) {
+            verifyPanelPowerRequest(false, false, "local:50") { error("not a restore") }
+        }
+    }
+
     @Test fun doesNotChooseAnArbitraryPanelWhenSeveralArePresent() {
         assertEquals(50L, MainPanelPower.physicalId(longArrayOf(54, 50), 50, "local:54"))
         assertEquals(50L, MainPanelPower.physicalId(longArrayOf(54, 50), null, "local:50"))

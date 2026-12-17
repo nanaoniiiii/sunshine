@@ -49,3 +49,23 @@ internal class MainPanelPower(private val resolve: () -> (Boolean) -> Unit) {
         }
     }
 }
+
+internal data class MainPanelPowerSnapshot(
+    val identity: String,
+    val isOn: Boolean,
+    val isCommittedOn: Boolean,
+)
+
+internal fun verifyPanelPowerRequest(
+    on: Boolean,
+    accepted: Boolean,
+    originalPanel: String?,
+    readCurrentPanel: () -> MainPanelPowerSnapshot?,
+) {
+    if (accepted) return
+    if (on && originalPanel != null) {
+        val panel = readCurrentPanel()
+        if (panel?.identity == originalPanel && panel.isOn && panel.isCommittedOn) return
+    }
+    throw PanelPowerRequestRejected()
+}

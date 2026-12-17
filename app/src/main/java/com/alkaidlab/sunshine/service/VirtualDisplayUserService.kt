@@ -43,7 +43,11 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
     private var homeSuppressedUntil = 0L
     private var owner: IBinder? = null
     private val died = IBinder.DeathRecipient { destroy() }
-    private val mainPanel = MainPanelPower(AndroidMainPanelPower(shell)::resolve)
+    private val platformPanel = AndroidMainPanelPower(shell)
+    private val mainPanel = MainPanelPower {
+        val capturedDisplayId = nativeDexMirror?.source?.displayId ?: display?.display?.displayId
+        platformPanel.resolve(allowLogicalPower = mode == "desktop" && capturedDisplayId != null && capturedDisplayId > 0)
+    }
     private var wake: PowerManager.WakeLock? = null
     private var virtualWake: PowerManager.WakeLock? = null
     private var desktopBefore: String? = null
