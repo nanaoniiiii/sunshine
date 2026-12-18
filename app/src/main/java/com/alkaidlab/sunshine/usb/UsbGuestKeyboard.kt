@@ -1,8 +1,5 @@
 package com.alkaidlab.sunshine.usb
 
-import android.content.Context
-import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -13,21 +10,36 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Own just physical keyboards, and only while the stock DroidDeck session has focus. */
-internal class UsbGuestKeyboard(private val context: Context) {
+internal class UsbGuestKeyboard {
     private val worker = HandlerThread("Sunshine-USB-Guest-Keys").apply { start() }
     private val handler = Handler(worker.looper)
+    private val focusWorker = HandlerThread("Sunshine-USB-Guest-Focus").apply { start() }
+    private val focusHandler = Handler(focusWorker.looper)
     private val gate = Any()
     private val wake = ControllerNative.createWake()
     @Volatile private var enabled = false
     @Volatile private var disposed = false
     @Volatile private var usbIds = emptySet<Int>()
     private val devices = linkedMapOf<String, Keyboard>()
-    private var nextFocusCheck = 0L
     private var nextScan = 0L
-    private var guest = false
-    private val uri = Uri.parse("content://com.droiddeck.launcher.agent")
-    private val resolver by lazy {
-        runCatching { context.createPackageContext("com.android.shell", 0).contentResolver }.getOrNull()
+    @Volatile private var guestFocused = false
+    @Volatile private var generation = 0
+    private var wasFocused = false
+    private val provider = DroidDeckInputProvider()
+    private val watchFocus = object : Runnable {
+        override fun run() {
+            val current = generation
+            if (!enabled || disposed) return
+            val foreground = focused()
+            synchronized(gate) {
+                if (!enabled || disposed || current != generation) return
+                if (guestFocused != foreground) {
+                    guestFocused = foreground
+                    ControllerNative.wake(wake)
+                }
+                focusHandler.postDelayed(this, 160L)
+            }
+        }
     }
     private data class Keyboard(
         val input: Int, val output: Int, val id: Int, val pogo: Boolean,
@@ -39,6 +51,7 @@ internal class UsbGuestKeyboard(private val context: Context) {
         usbIds = ids
         if (!enabled && !disposed && wake >= 0) {
             enabled = true
+            focusHandler.post(watchFocus)
             handler.post(tick)
         }
     }
@@ -51,14 +64,18 @@ internal class UsbGuestKeyboard(private val context: Context) {
 
     fun stop() = synchronized(gate) {
         enabled = false
+        generation++
+        guestFocused = false
+        focusHandler.removeCallbacks(watchFocus)
         if (wake >= 0) ControllerNative.wake(wake)
         handler.removeCallbacks(tick)
-        handler.post { clear(); nextFocusCheck = 0; nextScan = 0 }
+        handler.post { clear(); wasFocused = false; nextScan = 0 }
     }
 
     fun close(onClosed: () -> Unit) = synchronized(gate) {
         disposed = true
         stop()
+        focusWorker.quitSafely()
         handler.post {
             ControllerNative.close(wake)
             try { onClosed() } finally { worker.quitSafely() }
@@ -81,13 +98,11 @@ internal class UsbGuestKeyboard(private val context: Context) {
         val body = JSONObject().put("type", "key").put("key", code.toString())
             .put("action", if (down) "down" else "up")
         val request = Base64.encodeToString(body.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val reply = runCatching {
-            resolver?.call(uri, "input", null, Bundle().apply { putString("request", request) })
-        }.getOrNull()
-        val ok = if (reply != null) reply.keySet().any { reply.getString(it)?.contains("\"ok\":true") == true }
-            else shell("content", "call", "--uri", uri.toString(), "--method", "input", "--extra", "request:s:$request")
-                ?.contains("\"ok\":true") == true
-        if (code == 125 || code == 126) Log.d("SunshineUsbKeys", "Guest Meta down=$down delivered=$ok")
+        val started = SystemClock.uptimeMillis()
+        val ok = provider.input(request)?.let { JSONObject(it).optBoolean("ok", false) } == true
+        if (code == 125 || code == 126) {
+            Log.d("SunshineUsbKeys", "Guest Meta down=$down delivered=$ok rpcMs=${SystemClock.uptimeMillis() - started}")
+        }
         return ok
     }
 
@@ -114,7 +129,7 @@ internal class UsbGuestKeyboard(private val context: Context) {
 
     private fun clear() {
         devices.keys.toList().forEach(::detach)
-        guest = false
+        provider.close()
     }
 
     private fun scan(now: Long) {
@@ -144,13 +159,16 @@ internal class UsbGuestKeyboard(private val context: Context) {
             if (!enabled || disposed) return
             try {
                 val now = SystemClock.uptimeMillis()
-                if (now >= nextFocusCheck) {
-                    guest = focused()
-                    nextFocusCheck = SystemClock.uptimeMillis() + 240
-                    if (!guest) clear()
+                val foreground = guestFocused
+                if (wasFocused != foreground) {
+                    if (!foreground) clear()
+                    wasFocused = foreground
+                    nextScan = 0
                 }
-                if (guest && now >= nextScan) { scan(now); nextScan = now + 900 }
-                if (!guest) nextScan = 0
+                if (foreground && now >= nextScan) {
+                    if (provider.connect()) scan(now)
+                    nextScan = now + 900
+                }
                 devices.keys.toList().forEach { path ->
                     val d = devices[path] ?: return@forEach
                     if (!d.pogo && d.id !in usbIds) { detach(path); return@forEach }
@@ -162,6 +180,10 @@ internal class UsbGuestKeyboard(private val context: Context) {
                 val fds = devices.values.filter { it.grabbed }.map { it.input }.toIntArray()
                 ControllerNative.awaitInput(fds, wake, -1, if (fds.isEmpty()) 90 else 45)
                 if (!enabled || disposed) return
+                if (!guestFocused && wasFocused) {
+                    synchronized(gate) { if (enabled && !disposed) handler.post(this) }
+                    return
+                }
                 for ((path, d) in devices.toList()) {
                     if (!d.grabbed) continue
                     val events = ControllerNative.read(d.input)
@@ -181,6 +203,7 @@ internal class UsbGuestKeyboard(private val context: Context) {
             } catch (failure: Exception) {
                 Log.w("SunshineUsbKeys", "Keyboard capture released", failure)
                 clear()
+                nextScan = SystemClock.uptimeMillis() + 900
             }
             synchronized(gate) {
                 if (enabled && !disposed) handler.post(this)

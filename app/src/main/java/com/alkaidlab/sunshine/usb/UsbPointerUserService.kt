@@ -78,7 +78,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
             this.owner = owner
         }
         allowed = attachedUsbIds.toSet(); this.rotation = rotation and 3
-        val keyboard = guestKeyboard ?: UsbGuestKeyboard(shellContext).also { guestKeyboard = it }
+        val keyboard = guestKeyboard ?: UsbGuestKeyboard().also { guestKeyboard = it }
         keyboard.start(allowed)
         if (!running) {
             if (wakeFd < 0) wakeFd = ControllerNative.createWake()
