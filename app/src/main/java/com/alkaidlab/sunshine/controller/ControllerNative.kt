@@ -7,6 +7,11 @@ object ControllerNative {
     /** Descriptors: path|name|decimal VID|decimal PID|relative or pogo. */
     external fun usbPointers(): Array<String>
     external fun openUsbPointer(path: String, vid: Int, pid: Int): Int
+    external fun usbKeyboards(): Array<String>
+    external fun openUsbKeyboard(path: String, vid: Int, pid: Int): Int
+    external fun grabUsbKeyboardIdle(fd: Int): Boolean
+    external fun createUsbKeyboard(inputFd: Int): Int
+    external fun writeUsbKeyboard(fd: Int, code: Int, value: Int): Boolean
     external fun close(fd: Int)
     external fun grab(fd: Int, enabled: Boolean): Boolean
     external fun read(fd: Int): IntArray

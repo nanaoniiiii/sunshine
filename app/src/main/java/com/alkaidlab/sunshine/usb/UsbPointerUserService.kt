@@ -19,7 +19,7 @@ private fun traceUsbPointer(message: String) {
     if (Log.isLoggable("SunshineUsbPointer", Log.DEBUG)) Log.d("SunshineUsbPointer", message)
 }
 
-/** Shell-backed, process-owned global pointer remapper. It never opens keyboards or display touchscreens. */
+/** Shell-backed, process-owned global pointer remapper. It leaves display touchscreens alone. */
 class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     constructor() : this(systemContext())
     companion object {
@@ -35,6 +35,8 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     private val shellContext = context
     private val swipeThread = HandlerThread("Sunshine-USB-Swipe").apply { start() }
     private val swipeHandler = Handler(swipeThread.looper)
+    private var guestKeyboard: UsbGuestKeyboard? = null
+    private var destroying = false
     private var loadError = false
     private var running = false
     private var owner: IBinder? = null
@@ -68,6 +70,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
         } catch (_: Throwable) { loadError = true }
     }
     override fun start(owner: IBinder, attachedUsbIds: IntArray, rotation: Int) = synchronized(lock) {
+        check(!destroying) { "USB service is closing" }
         check(!loadError) { "USB native library unavailable" }
         if (this.owner != owner) {
             owner.linkToDeath(death, 0)
@@ -75,6 +78,8 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
             this.owner = owner
         }
         allowed = attachedUsbIds.toSet(); this.rotation = rotation and 3
+        val keyboard = guestKeyboard ?: UsbGuestKeyboard(shellContext).also { guestKeyboard = it }
+        keyboard.start(allowed)
         if (!running) {
             if (wakeFd < 0) wakeFd = ControllerNative.createWake()
             if (watchFd < 0) watchFd = ControllerNative.watchInputs()
@@ -87,6 +92,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
         val turn = rotation and 3
         if (ids != allowed || turn != this.rotation) {
             allowed = ids; this.rotation = turn; nextScan = 0L
+            guestKeyboard?.configure(ids)
             if (wakeFd >= 0) ControllerNative.wake(wakeFd)
         }
     }
@@ -330,6 +336,7 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
         }
     }
     private fun stopLocked() {
+        guestKeyboard?.stop()
         running=false; if(wakeFd>=0)ControllerNative.wake(wakeFd)
         handler.removeCallbacks(poll)
         swipeHandler.removeCallbacksAndMessages(null)
@@ -339,7 +346,21 @@ class UsbPointerUserService(context: Context) : IUsbPointerService.Stub() {
     }
     override fun stop() = synchronized(lock) { stopLocked() }
     override fun destroy() {
-        synchronized(lock) {stopLocked(); runCatching{owner?.unlinkToDeath(death,0)};owner=null}
-        handler.post {if(wakeFd>=0)ControllerNative.close(wakeFd);if(watchFd>=0)ControllerNative.close(watchFd);swipeThread.quitSafely();System.exit(0)}
+        synchronized(lock) {
+            if (destroying) return
+            destroying = true
+            stopLocked()
+            runCatching { owner?.unlinkToDeath(death, 0) }
+            owner = null
+        }
+        val finish = {
+            handler.post {
+                ControllerNative.close(wakeFd); ControllerNative.close(watchFd)
+                swipeThread.quitSafely()
+                System.exit(0)
+            }
+            Unit
+        }
+        guestKeyboard?.close(finish) ?: finish()
     }
 }
