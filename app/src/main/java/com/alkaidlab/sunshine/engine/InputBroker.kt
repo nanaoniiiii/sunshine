@@ -50,7 +50,9 @@ object InputBroker {
     private var mouseY = 0f
     private var downTime = 0L
     private var modifiers = 0
-    private data class Finger(val androidId: Int, var x: Float, var y: Float, var pressure: Float)
+    private data class Finger(val androidId: Int, var x: Float, var y: Float, var pressure: Float,
+        val startX: Float = x, val startY: Float = y, var moves: Int = 0, var multi: Boolean = false)
+    private var touchDiagnostics = 0
     private val fingers = linkedMapOf<Long, Finger>()
     private val touchStaging = TouchEventStaging()
 
@@ -123,7 +125,28 @@ object InputBroker {
         try { SunshineRuntimeManager.getInstance().injectMotionEvent(event) } finally { event.recycle() }
     }
     @JvmStatic @Synchronized fun nativeTouch(type: Int, id: Long, x: Float, y: Float, pressure: Float, width: Int, height: Int) {
-        if (!x.isFinite() || !y.isFinite() || !pressure.isFinite() || width < 1 || height < 1) return
+        // CANCEL packets need not carry coordinates; UP must always release even
+        // if its coordinates or pressure are malformed.
+        if (type == 7) { clearClient(id ushr 32); return }
+        if (type == 4) { if (id in fingers) { emit(if (fingers.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP, id); fingers.remove(id) }; return }
+        val valid = x.isFinite() && y.isFinite() && width > 0 && height > 0
+        if (type == 2) {
+            fingers[id]?.let { finger ->
+                val end = if (valid) position(x * width, y * height, width, height).let { TouchReleasePolicy.Point(it.first, it.second) } else null
+                val start = TouchReleasePolicy.Point(finger.startX, finger.startY)
+                val last = TouchReleasePolicy.Point(finger.x, finger.y)
+                val chosen = TouchReleasePolicy.resolve(start, last, end, inputWidth, inputHeight, finger.moves, !finger.multi)
+                if (com.alkaidlab.sunshine.BuildConfig.VERSION_NAME.contains("controller-display-test") && finger.moves > 0 && touchDiagnostics++ < 40) {
+                    android.util.Log.d("SunshineTouch", "${if (id == -1L) "mouse" else "direct"} moves=${finger.moves} dragDy=${(last.y-start.y).toInt()} releaseDy=${end?.let { (it.y-last.y).toInt() }} corrected=${chosen!=end} display=$sourceDisplayId")
+                }
+                finger.x = chosen.x; finger.y = chosen.y
+                if (pressure.isFinite()) finger.pressure = pressure
+                emit(if (fingers.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP, id)
+                fingers.remove(id)
+            }
+            return
+        }
+        if (!valid || !pressure.isFinite()) return
         val (px, py) = position(x * width, y * height, width, height)
         when (type) {
             1 -> {
@@ -132,12 +155,10 @@ object InputBroker {
                 var occupied = 0
                 for (finger in fingers.values) occupied = occupied or (1 shl finger.androidId)
                 fingers[id] = Finger(Integer.numberOfTrailingZeros(occupied.inv()), px, py, pressure)
+                if (fingers.size > 1) fingers.values.forEach { it.multi = true }
                 emit(if (fingers.size == 1) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_POINTER_DOWN, id)
             }
-            2 -> { fingers[id]?.let { it.x = px; it.y = py; emit(if (fingers.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP, id); fingers.remove(id) } }
-            3 -> { fingers[id]?.let { it.x = px; it.y = py; it.pressure = pressure; emit(MotionEvent.ACTION_MOVE) } }
-            4 -> { if (id in fingers) { emit(if (fingers.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP, id); fingers.remove(id) } }
-            7 -> clearClient(id ushr 32)
+            3 -> { fingers[id]?.let { it.x = px; it.y = py; it.pressure = pressure; it.moves++; emit(MotionEvent.ACTION_MOVE) } }
         }
     }
     @JvmStatic @Synchronized fun reset() { if (fingers.isNotEmpty()) emit(MotionEvent.ACTION_CANCEL); fingers.clear() }
@@ -148,7 +169,7 @@ object InputBroker {
     @JvmStatic @Synchronized fun absoluteMouse(x: Float, y: Float, width: Int, height: Int) {
         setActiveClientDimensions(width, height)
         mouseX = x; mouseY = y
-        fingers[-1L]?.let { val p = position(x, y, width, height); it.x = p.first; it.y = p.second; emit(MotionEvent.ACTION_MOVE) }
+        fingers[-1L]?.let { val p = position(x, y, width, height); it.x = p.first; it.y = p.second; it.moves++; emit(MotionEvent.ACTION_MOVE) }
     }
     @JvmStatic @Synchronized fun relativeMouse(x: Int, y: Int) {
         absoluteMouse((mouseX + x).coerceIn(0f, clientWidth.toFloat()), (mouseY + y).coerceIn(0f, clientHeight.toFloat()), clientWidth, clientHeight)
