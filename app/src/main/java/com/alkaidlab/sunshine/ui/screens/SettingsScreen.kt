@@ -105,7 +105,7 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                     Text(tr("录屏失效时按串流请求恢复；其他投屏工具使用期间等待，结束后重新准备。", "Recover screen capture on the next stream request. If another app is casting, wait until it stops."), color = TextSecondary,
                         style = MaterialTheme.typography.bodyMedium)
                 }
-                SettingSwitch(tr("服务常驻与异常恢复", "Keep service running"), tr("保留运行通知，服务被系统回收后自动重建；主动停止服务时不自行重开", "Keep the service notification and restart if Android stops the service. Manually stopping it disables recovery."),
+                SettingSwitch(tr("服务常驻与异常恢复", "Keep service running"), tr("保留运行通知并隐藏 Sunshine 主界面的最近任务卡片，避免部分系统划掉任务时杀死串流；仍可从启动器或通知打开。主动停止服务时不自行重开", "Keep the service notification and hide the Sunshine UI card from Recents to avoid vendor-specific swipe-to-kill behavior. Reopen from the launcher or notification. Manually stopping it disables recovery."),
                     startup.keepAlive, !startupSaving && !startup.instantConnect) { viewModel.setServiceStartup(keepAlive = it) }
                 Text(tr("开机即连包含服务常驻。首次启用需完成后台录屏与悬浮窗授权；每次录屏都向系统申请新会话，新版 Android 或厂商系统可能仍需确认。小米等设备还需允许自启动及后台运行。远程操作仍需 Shizuku 可用。", "Start at boot also keeps the service running. Grant background screen capture and overlay permissions on first use. Android may require consent again for a new capture session. On Xiaomi and some other devices, allow autostart and background activity. Remote input still requires Shizuku."),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)

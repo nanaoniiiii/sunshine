@@ -92,12 +92,14 @@
 
         <service
             android:name=".service.SunshineService"
+            android:stopWithTask="false"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProjection" />
 
         <service
             android:name=".service.SunshineEngineService"
+            android:stopWithTask="false"
             android:process=":engine"
             android:foregroundServiceType="dataSync|mediaProjection"
             android:exported="false" />

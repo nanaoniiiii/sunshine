@@ -2,6 +2,7 @@ package com.alkaidlab.sunshine.ui
 
 import com.alkaidlab.sunshine.i18n.tr
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -17,6 +18,8 @@ import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withTimeout
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
@@ -104,6 +107,12 @@ class MainActivity : ComponentActivity() {
         SunshineService.start(this)
 
         lifecycleScope.launch {
+            combine(viewModel.serviceStartup, viewModel.isServiceRunning) { startup, running ->
+                MainTaskRetentionPolicy.shouldHide(startup.keepAlive, running)
+            }.distinctUntilChanged().collect { hide -> updateMainTaskRecents(hide) }
+        }
+
+        lifecycleScope.launch {
             val reset = com.alkaidlab.sunshine.service.DesktopUiResetGate()
             var desktopWasVisible = false
             com.alkaidlab.sunshine.service.SunshineRuntimeManager.getInstance().virtualScreenState.collect { state ->
@@ -139,7 +148,8 @@ class MainActivity : ComponentActivity() {
                     onFollowSystemTheme = { themeOverride = null; themePreferences.edit().putString("theme", "system").apply() },
                     onRequestMediaProjection = { requestMediaProjection(explicitRequest = true) },
                     onRequestShizuku = { requestShizukuPermission() },
-                    onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() }
+                    onRequestBatteryOptimization = { requestIgnoreBatteryOptimization() },
+                    onExitKeepingService = { exitKeepingService() }
                 )
                 com.alkaidlab.sunshine.ui.components.AppUpdateDialog()
             }
@@ -236,6 +246,31 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
+    private fun updateMainTaskRecents(hide: Boolean) {
+        // Only the launcher UI task. The virtual desktop and capture-consent
+        // tasks have separate affinities and must retain their own lifecycle.
+        // HyperOS SwipeUpClean can kill even foreground services by package;
+        // excluding this card avoids that destructive gesture, not OS kills.
+        val manager = getSystemService(ActivityManager::class.java)
+        try {
+            manager.appTasks.firstOrNull { task ->
+                val info = task.taskInfo
+                MainTaskRetentionPolicy.isMainTask(taskId, info.taskId, info.baseActivity?.className,
+                    MainActivity::class.java.name)
+            }?.setExcludeFromRecents(hide)
+        } catch (error: RuntimeException) {
+            com.alkaidlab.sunshine.service.SunshineLogManager.log("SERVICE", "Could not update launcher task visibility: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun exitKeepingService() {
+        if (!MainTaskRetentionPolicy.shouldHide(viewModel.serviceStartup.value.keepAlive, SunshineService.isRunning)) return
+        updateMainTaskRecents(true)
+        // Finishing the UI is not stopping the foreground service or removing
+        // the entire task via the launcher's force-clean operation.
+        finish()
+    }
+
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         super.onDestroy()
@@ -261,7 +296,8 @@ fun MainContent(
     onRequestBatteryOptimization: () -> Unit,
     darkTheme: Boolean = false,
     onToggleTheme: () -> Unit = {},
-    onFollowSystemTheme: () -> Unit = {}
+    onFollowSystemTheme: () -> Unit = {},
+    onExitKeepingService: () -> Unit = {}
 ) {
     val experimentalDir = androidx.compose.ui.platform.LocalContext.current.noBackupFilesDir
     var experimentalUnlocked by remember(experimentalDir) { mutableStateOf(ExperimentalMenuGate.isUnlocked(experimentalDir)) }
@@ -323,7 +359,7 @@ fun MainContent(
                         pageStates.SaveableStateProvider(if (selectedTab == NavigationTab.SETTINGS) settingsPage else selectedTab.name) {
                             when (selectedTab) {
                                 NavigationTab.DASHBOARD -> DashboardScreen(viewModel, onRequestMediaProjection,
-                                    onRequestShizuku, onRequestBatteryOptimization, onOpenPairing = { selectedTab = NavigationTab.PAIRING }, onToggleTheme = onToggleTheme, darkTheme = darkTheme, onVersionTap = onVersionTap)
+                                    onRequestShizuku, onRequestBatteryOptimization, onOpenPairing = { selectedTab = NavigationTab.PAIRING }, onToggleTheme = onToggleTheme, darkTheme = darkTheme, onVersionTap = onVersionTap, onExitKeepingService = onExitKeepingService)
                                 NavigationTab.PAIRING -> PairingScreen(viewModel)
                                 NavigationTab.APPS -> AppsScreen(viewModel)
                                 NavigationTab.SETTINGS -> when (settingsPage) {

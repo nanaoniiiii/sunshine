@@ -26,8 +26,9 @@ import com.alkaidlab.sunshine.ui.viewmodel.CaptureUiState
 @Composable
 fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -> Unit,
     onRequestShizuku: () -> Unit, onRequestBatteryOptimization: () -> Unit,
-    onOpenPairing: () -> Unit = {}, onToggleTheme: () -> Unit = {}, darkTheme: Boolean = false, onVersionTap: () -> Unit = {}) {
+    onOpenPairing: () -> Unit = {}, onToggleTheme: () -> Unit = {}, darkTheme: Boolean = false, onVersionTap: () -> Unit = {}, onExitKeepingService: () -> Unit = {}) {
     val running by viewModel.isServiceRunning.collectAsState()
+    val startup by viewModel.serviceStartup.collectAsState()
     val ip by viewModel.serviceIp.collectAsState()
     val vpn by viewModel.serviceVpnIp.collectAsState()
     val ipv6 by viewModel.serviceIpv6.collectAsState()
@@ -111,6 +112,11 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
                     } else if (capture) PrimaryButton(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.AddLink, null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp)); Text(tr("配对新设备", "Pair a new device"))
+                    }
+                    if (running && startup.keepAlive) {
+                        OutlinedButton(onClick = onExitKeepingService, modifier = Modifier.fillMaxWidth()) {
+                            Text(tr("退出界面，保留串流", "Close UI, keep streaming"))
+                        }
                     }
                     if (!virtualScreen.active && virtualScreen.error != null && (!capture || sessions.isEmpty()))
                         Text(virtualScreen.error.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
