@@ -92,22 +92,31 @@ class ControllerUserService(context: Context) : IControllerService.Stub() {
         com.alkaidlab.sunshine.i18n.SunshineLanguage.setServiceLanguage(english)
     }
     override fun start(listener: IControllerListener, owner: IBinder) = synchronized(lock) {
-        // Propagate startup failure through Binder. An error callback alone
-        // would still let the host publish ready=true with no input reader.
-        check(loadError == null) {
-            tr("输入模块加载失败：${loadError?.message}", "Could not load input module: ${loadError?.message}")
-        }
+        initializeOwner(owner)
         this.listener = listener
-        if (this.owner != owner) {
-            owner.linkToDeath(death, 0)
-            try { this.owner?.unlinkToDeath(death, 0) } catch (_: Exception) {}
-            this.owner = owner
-        }
         if (!running) {
             if (wakeFd < 0) wakeFd = ControllerNative.createWake()
             if (watchFd < 0) watchFd = ControllerNative.watchInputs()
             check(wakeFd >= 0) { tr("输入事件等待器创建失败", "Could not create input event waiter") }
             running = true; handler.post(poll)
+        }
+    }
+    override fun startRemote(owner: IBinder) = synchronized(lock) {
+        initializeOwner(owner)
+        // The ordinary Moonlight input path must not scan or grab local devices
+        // and must not enable accessibility while the experimental switch is off.
+        running = true
+    }
+    private fun initializeOwner(owner: IBinder) {
+        // Propagate startup failure through Binder. An error callback alone
+        // would still let the host publish ready=true with no input reader.
+        check(loadError == null) {
+            tr("输入模块加载失败：${loadError?.message}", "Could not load input module: ${loadError?.message}")
+        }
+        if (this.owner != owner) {
+            owner.linkToDeath(death, 0)
+            try { this.owner?.unlinkToDeath(death, 0) } catch (_: Exception) {}
+            this.owner = owner
         }
     }
     private fun remove(path: String) {
@@ -423,7 +432,7 @@ class ControllerUserService(context: Context) : IControllerService.Stub() {
         devices.clear()
         (pads.keys + padBindings.keys).toList().forEach(::releasePadLocked)
         // Release physical devices before potentially slow OEM settings writes.
-        enableNavigation(false)
+        if (listener != null) enableNavigation(false)
         listener = null; lastList = ""; nextScan = 0
     }
     override fun stop() = synchronized(lock) { stopLocked() }

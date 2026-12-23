@@ -82,6 +82,7 @@ object ControllerAdapter {
     private var size = Point(1, 1)
     private var nextMetrics = 0L
     @Volatile private var remoteEpoch = 0
+    private val remotePads = RemotePadRouter()
     private val remoteKeys = RemoteKeyRouter(KeyEvent.getModifierMetaStateMask())
     private var args: rikka.shizuku.Shizuku.UserServiceArgs? = null
     private var connection: ServiceConnection? = null
@@ -90,8 +91,8 @@ object ControllerAdapter {
     fun initialize(value: Context) {
         if (!::context.isInitialized) synchronized(this) { if (!::context.isInitialized) context = value.applicationContext }
     }
-    fun enabled(): Boolean = prefs().getBoolean("enabled", false)
-    fun bindToVirtualDisplay(): Boolean = prefs().getBoolean("bind_to_virtual_display", false)
+    fun enabled(): Boolean = ::context.isInitialized && prefs().getBoolean("enabled", false)
+    fun bindToVirtualDisplay(): Boolean = ::context.isInitialized && prefs().getBoolean("bind_to_virtual_display", false)
     fun setBindToVirtualDisplay(value: Boolean) {
         prefs().edit().putBoolean("bind_to_virtual_display", value).apply()
         _settingsRevision.value++
@@ -121,7 +122,7 @@ object ControllerAdapter {
     }.toMap()
     fun setEnabled(value: Boolean) {
         prefs().edit().putBoolean("enabled", value).apply(); _settingsRevision.value++
-        handler.post { if (wanted) { disconnect(); if (value) connect() } }
+        handler.post { if (wanted) { disconnect(); connect() } }
     }
     fun bind(token: String, action: ControllerAction) {
         prefs().edit().putString("binding_$token", action.name).apply(); reloadBindings()
@@ -153,7 +154,8 @@ object ControllerAdapter {
         val now = SystemClock.uptimeMillis()
         if (_live.subscriptionCount.value == 0 || !force && now < nextLivePublish) return
         nextLivePublish = now + 50
-        _live.value = reducers.map { (id, reducer) -> ControllerLive(id, deviceName(id), reducer.mode, reducer.sample) }
+        _live.value = reducers.map { (id, reducer) -> ControllerLive(id, deviceName(id), reducer.mode, reducer.sample) } +
+            remotePads.samples().map { (id, value) -> ControllerLive("remote:$id", deviceName("remote:$id"), ControllerMode.NATIVE, value) }
     }
     private fun trace(device: String, input: String, operation: String) {
         _trace.value = (_trace.value + ControllerTrace(SystemClock.uptimeMillis(), deviceName(device), input, operation, reducers[device]?.mode)).takeLast(60)
@@ -191,6 +193,7 @@ object ControllerAdapter {
     fun stop() { handler.post {
         wanted = false
         ++remoteEpoch
+        remotePads.clear()
         captureUntil = 0
         // Preserve a start() already queued by a rapid service restart.
         // Old physical callbacks use epoch; remote callbacks use remoteEpoch.
@@ -201,8 +204,9 @@ object ControllerAdapter {
         _status.value = ControllerStatus()
     } }
 
+    private fun needsInputService() = wanted && (enabled() || remotePads.isNotEmpty())
     private fun connect() {
-        if (!wanted || !enabled() || service != null || binding || preparing) return
+        if (!needsInputService() || service != null || binding || preparing) return
         if (!PrivilegedShell.available()) { _status.value = _status.value.copy(ready = false, detail = tr("等待 Shizuku 授权，服务运行后自动重试", "Waiting for Shizuku authorization; retries automatically when available")); return }
         preparing = true
         val preparationGeneration = epoch
@@ -212,7 +216,7 @@ object ControllerAdapter {
             finally { handler.post {
                 if (preparationGeneration == epoch) {
                     preparing = false
-                    if (wanted && enabled() && service == null && !binding && PrivilegedShell.available()) bindService()
+                    if (needsInputService() && service == null && !binding && PrivilegedShell.available()) bindService()
                 }
             } }
         }
@@ -247,7 +251,7 @@ object ControllerAdapter {
                     token(device, if (code == 116 || code == 142) "POWER" else "LINUX:$code")
             } }
             override fun devices(json: String) { handler.post {
-                if (generation != epoch) return@post
+                if (generation != epoch || !enabled()) return@post
                 val list = JSONArray(json)
                 val found = (0 until list.length()).map { list.getJSONObject(it) }.map {
                     ControllerDevice(it.getString("id"), it.getString("name"), it.getString("kind"), !it.optBoolean("excluded"), it.optBoolean("grabbed"))
@@ -273,10 +277,11 @@ object ControllerAdapter {
                     binder.linkToDeath({ handler.post { if (generation == epoch) disconnect() } }, 0)
                     service!!.exclude(JSONArray(prefs().getStringSet("excluded", emptySet()).orEmpty().toList()).toString())
                     service!!.setUiLanguage(com.alkaidlab.sunshine.i18n.SunshineLanguage.isEnglish())
-                    service!!.start(listener, owner)
-                    val navigationReady = service!!.enableNavigation(true)
+                    val local = enabled()
+                    if (local) service!!.start(listener, owner) else service!!.startRemote(owner)
+                    val navigationReady = local && service!!.enableNavigation(true)
                     val remoteService = service!!
-                    scope.launch {
+                    if (local) scope.launch {
                         val data = runCatching { org.json.JSONObject(remoteService.frequentApps(8)) }.getOrNull()
                         val entries = data?.optJSONArray("apps") ?: JSONArray()
                         val items = (0 until entries.length()).mapNotNull { index ->
@@ -287,9 +292,12 @@ object ControllerAdapter {
                         handler.post { if (generation == epoch) { frequentItems = items; _status.value = _status.value.copy(frequentAppsSource = data?.optString("source") ?: tr("常用应用读取失败", "Could not read frequently used apps")) } }
                     }
                     binding = false
-                    _status.value = _status.value.copy(ready = true, detail = if (navigationReady)
+                    _status.value = _status.value.copy(ready = true, detail = if (!local)
+                        tr("Moonlight 原生手柄就绪（本机适配器仍关闭）", "Moonlight native gamepad ready (local adapter remains off)")
+                    else if (navigationReady)
                         tr("适配器就绪 · 未连接串流时控制手机主屏", "Adapter ready · Controls the main screen when not streaming")
                     else tr("适配器就绪 · 系统控件导航未启用，请在实验室检查无障碍设置", "Adapter ready · UI navigation is disabled. Check accessibility in Experimental Features."))
+                    flushRemotePads(SystemClock.uptimeMillis(), true)
                     // An OEM may retain a dead accessibility binding after an
                     // app restart. Remove only our owned entry once, allowing
                     // the settings observer to process it before re-enabling.
@@ -325,10 +333,11 @@ object ControllerAdapter {
         val oldArgs = args; val oldConnection = connection
         if (oldArgs != null && oldConnection != null) try { rikka.shizuku.Shizuku.unbindUserService(oldArgs, oldConnection, true) } catch (_: Exception) {}
         service = null; args = null; connection = null; binding = false; preparing = false
+        remotePads.invalidateRoutes()
         acquired.clear(); reducers.clear(); virtualIds.clear(); radial.clear(); pendingPads.clear()
         _live.value = emptyList()
         reportCount = 0; maxReportDelay = 0; nextReportPublish = 0
-        _status.value = _status.value.copy(ready = false, devices = emptyList(), modes = emptyMap(), detail = if (enabled()) tr("等待输入服务", "Waiting for the input service") else tr("适配器已关闭", "Adapter is off"))
+        _status.value = _status.value.copy(ready = false, devices = emptyList(), modes = remotePads.ids().associate { "remote:$it" to ControllerMode.NATIVE }, detail = if (enabled()) tr("等待输入服务", "Waiting for the input service") else tr("适配器已关闭", "Adapter is off"))
     }
     private fun report(message: String) { _status.value = _status.value.copy(detail = message); SunshineLogManager.log("CONTROLLER", message) }
     private fun <T> callService(fallback: T, remote: IControllerService? = service, operation: (IControllerService) -> T): T {
@@ -345,7 +354,7 @@ object ControllerAdapter {
             fallback
         }
     }
-    private fun publishModes() { _status.value = _status.value.copy(modes = reducers.mapValues { it.value.mode }); publishLive(true) }
+    private fun publishModes() { _status.value = _status.value.copy(modes = reducers.mapValues { it.value.mode } + remotePads.ids().associate { "remote:$it" to ControllerMode.NATIVE }); publishLive(true) }
     private fun remove(device: String) {
         if (wheelOwner == device) cancelWheel()
         radial.remove(device)
@@ -362,10 +371,48 @@ object ControllerAdapter {
     fun remoteState(id: Int, buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float) {
         if (id !in 0..31) return
         val generation = remoteEpoch
-        handler.post { if (generation == remoteEpoch && wanted && enabled()) sample("remote:$id", ControllerSample(buttons, lx, ly, rx, ry, lt, rt)) }
+        handler.post {
+            if (generation != remoteEpoch || !wanted) return@post
+            val first = remotePads.update(id, ControllerSample(buttons, lx, ly, rx, ry, lt, rt))
+            if (first) {
+                SunshineLogManager.log("CONTROLLER", "Moonlight gamepad $id received")
+                publishModes()
+            } else publishLive()
+            if (service == null) connect() else flushRemotePad(id, SystemClock.uptimeMillis(), true)
+            wakeTick()
+        }
     }
-    fun remoteRemoved(id: Int) { val generation = remoteEpoch; handler.post { if (generation == remoteEpoch) remove("remote:$id") } }
-    fun releaseRemoteControllers() { ++remoteEpoch; remoteKeys.clear(); handler.post { reducers.keys.filter { it.startsWith("remote:") }.toList().forEach(::remove) } }
+    private fun remoteTarget(): Int = SunshineRuntimeManager.getInstance().virtualScreenState.value.let {
+        RemotePadRouter.target(it.active, it.busy, it.displayId)
+    }
+    private fun flushRemotePad(id: Int, now: Long, changed: Boolean) {
+        val remote = service ?: return
+        val target = remoteTarget()
+        val route = remotePads.route(id, target, now, changed) ?: return
+        if (route.releaseOld) callService(Unit, remote) { it.releaseGamepad(id) }
+        if (target == ControllerDisplayBinding.PAUSED) return
+        val v = route.sample
+        val result = if (target > 0) callService(-1, remote) {
+            it.gamepadOnDisplay(id, target, v.buttons, v.lx, v.ly, v.rx, v.ry, v.lt, v.rt)
+        } else callService(-1, remote) {
+            if (it.gamepad(id, v.buttons, v.lx, v.ly, v.rx, v.ry, v.lt, v.rt)) 1 else -1
+        }
+        val outcome = remotePads.result(id, result, now)
+        if (outcome != null) SunshineLogManager.log("CONTROLLER", "Moonlight gamepad $id display=$target $outcome")
+    }
+    private fun flushRemotePads(now: Long, changed: Boolean = false) {
+        remotePads.ids().forEach { flushRemotePad(it, now, changed) }
+    }
+    private fun dropRemotePad(id: Int) {
+        if (remotePads.remove(id)) callService(Unit) { it.releaseGamepad(id) }
+        publishModes()
+        if (!enabled() && remotePads.isEmpty()) disconnect()
+    }
+    fun remoteRemoved(id: Int) { val generation = remoteEpoch; handler.post { if (generation == remoteEpoch) dropRemotePad(id) } }
+    fun releaseRemoteControllers() { ++remoteEpoch; remoteKeys.clear(); handler.post {
+        remotePads.ids().forEach(::dropRemotePad)
+        reducers.keys.filter { it.startsWith("remote:") }.toList().forEach(::remove)
+    } }
     fun remoteKey(key: Int, down: Boolean, modifiers: Int): Boolean {
         val available = wanted && ::context.isInitialized && enabled()
         val default = when (key) {
@@ -711,6 +758,7 @@ object ControllerAdapter {
                 }
                 if (service == null && !binding) connect()
                 val display = updateInputDisplay(now)
+                if (service != null && remotePads.isNotEmpty()) flushRemotePads(now)
                 pendingPads.keys.toList().forEach { device -> reducers[device]?.let { writeNative(device, it.nativeSample()) } }
                 reducers.toMap().forEach { (device, reducer) ->
                     if (display == ControllerDisplayBinding.PAUSED) return@forEach
@@ -734,7 +782,7 @@ object ControllerAdapter {
                     } else if (gestureOwner == device) { touch(MotionEvent.ACTION_UP); gestureOwner = null }
                 }
             } catch (error: Exception) { report(tr("输入服务暂不可用：${error.message}", "Input service unavailable: ${error.message}")); disconnect() }
-            if (wanted) handler.postDelayed(this, if (pendingPads.isNotEmpty()) 32 else if (reducers.any { (id, reducer) -> radial[id]?.capturesSticks != true && reducer.needsTick() } || radial.values.any { it.pending }) 16 else 1000)
+            if (wanted) handler.postDelayed(this, if (pendingPads.isNotEmpty() || remotePads.needsRetry()) 32 else if (reducers.any { (id, reducer) -> radial[id]?.capturesSticks != true && reducer.needsTick() } || radial.values.any { it.pending }) 16 else 1000)
         }
     }
 }
