@@ -226,8 +226,10 @@ object ControllerAdapter {
         binding = true; bindingAt = SystemClock.uptimeMillis()
         val generation = ++epoch
         val version = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        // Keep native pad registration alive if HyperOS kills the manager UI.
+        // ControllerUserService links our owner Binder, and disconnect removes it.
         val serviceArgs = rikka.shizuku.Shizuku.UserServiceArgs(ComponentName(context.packageName, ControllerUserService::class.java.name))
-            .daemon(false).processNameSuffix("controller").tag("sunshine-controller").version((version xor (version ushr 32)).toInt())
+            .daemon(true).processNameSuffix("controller").tag("sunshine-controller").version((version xor (version ushr 32)).toInt())
         val listener = object : IControllerListener.Stub() {
             override fun state(device: String, buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float, eventTimeMs: Long) {
                 handler.post {

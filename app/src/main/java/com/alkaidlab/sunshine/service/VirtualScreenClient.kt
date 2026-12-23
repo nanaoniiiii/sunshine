@@ -41,8 +41,11 @@ private class DisplayServiceRegistration(
 class VirtualScreenClient(private val context: Context, private val disconnected: () -> Unit) {
     private val owner = Binder()
     private val installVersion = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    // Stellar one-shot services die with its UI process (HyperOS umms_selfcheck).
+    // This worker is owner-scoped instead: attachOwner links the actual Sunshine
+    // Binder and destroy releases displays/power on owner death or explicit teardown.
     private val args = Shizuku.UserServiceArgs(ComponentName(context.packageName, VirtualDisplayUserService::class.java.name))
-        .daemon(false).processNameSuffix("virtualdisplay").tag("sunshine-virtualdisplay")
+        .daemon(true).processNameSuffix("virtualdisplay").tag("sunshine-virtualdisplay")
         .version((installVersion xor (installVersion ushr 32)).toInt())
     private val binding = VerifiedServiceBinding(
         object : VerifiedServiceBinding.Transport<ISunshineDisplayController> {
