@@ -123,6 +123,10 @@ class BootCaptureBootstrap(private val context: Context, private val scope: Coro
     }
 
     private suspend fun acquire(reason: Reason): Boolean {
+        // Do not start a hidden primary capture just because the host UI was
+        // reopened while an explicitly selected independent desktop is active.
+        // A new client/explicit permission request may still request normal consent.
+        if (reason != Reason.STREAM && runtime().hasIndependentDesktopCapture()) return false
         if (runtime().getMediaProjection() != null) {
             if (enabled()) report(tr("录屏已就绪，可直接连接 Moonlight", "Screen capture is ready. Connect from Moonlight."))
             return true

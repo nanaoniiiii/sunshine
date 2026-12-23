@@ -84,8 +84,16 @@ class SunshineRuntimeManager private constructor() {
     private val captureDisplayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {
-            if (displayId == sourceDisplayId && _virtualScreenState.value.active && !_virtualScreenState.value.busy)
-                fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen() }
+            val observed = _virtualScreenState.value
+            if (displayId == observed.displayId && observed.active && !observed.busy)
+                fullscreenScope.launch(Dispatchers.Main) {
+                    // The notification is queued; do not close a different display
+                    // that may have been created or a display that is still present.
+                    if (VirtualDesktopContinuity.sameDisplay(observed, _virtualScreenState.value) &&
+                        captureDisplayManager?.getDisplay(displayId) == null) {
+                        exitVirtualScreen(VirtualDesktopContinuity.ExitReason.DISPLAY_REMOVED)
+                    }
+                }
         }
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY) syncCaptureSize()
@@ -101,7 +109,7 @@ class SunshineRuntimeManager private constructor() {
                             fullscreenScope.launch(Dispatchers.Main) { setVirtualScreenPanelOff(true) }
                         } else {
                             SunshineLogManager.log("VIRTUAL_EXIT", "Native secondary display powered off")
-                            fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen() }
+                            fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen(VirtualDesktopContinuity.ExitReason.DEX_POWERED_OFF) }
                         }
                         return
                     }
@@ -538,12 +546,21 @@ class SunshineRuntimeManager private constructor() {
 
     fun getMediaProjection(): MediaProjection? = mediaProjection
 
+    /** An explicitly requested Sunshine-owned display is a different producer from
+     * the MediaProjection mirror of display 0. This never authorizes mirroring 0. */
+    fun hasIndependentDesktopCapture(): Boolean = VirtualDesktopContinuity.independentDesktop(
+        _virtualScreenState.value, frameDispatcher.sourceIsVirtual, frameDispatcher.isRunning)
+
     fun getCaptureDimensions(width: Int, height: Int): IntArray = displayCaptureSize(width, height)
 
     private fun displayClient(): VirtualScreenClient {
         return virtualScreenClient ?: VirtualScreenClient(checkNotNull(context)) {
             captureHandler.post {
-                if (_virtualScreenState.value.active) fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen() }
+                val observed = _virtualScreenState.value
+                if (observed.active) fullscreenScope.launch(Dispatchers.Main) {
+                    if (VirtualDesktopContinuity.sameDisplay(observed, _virtualScreenState.value))
+                        exitVirtualScreen(VirtualDesktopContinuity.ExitReason.DISPLAY_SERVICE_LOST)
+                }
             }
         }.also { virtualScreenClient = it }
     }
@@ -675,17 +692,25 @@ class SunshineRuntimeManager private constructor() {
         // Full projection teardown can run while the secondary-display binder call
         // is suspended. Do not recreate or reauthorize an ended capture session.
         if (activeSessions.isEmpty() || (expected != null && virtualDisplay !== expected)) return
-        val physical = checkNotNull(virtualDisplay) { "Physical capture is no longer available" }
-        check(mediaProjection != null) { "Screen recording permission is no longer available" }
+        val projection = checkNotNull(mediaProjection) { "Screen recording permission is no longer available" }
+        val physical = virtualDisplay
         val dimensions = displayCaptureSize(lastWidth, lastHeight)
         val width = dimensions[0]
         val height = dimensions[1]
         val surface = PhysicalCaptureSurface.select(
-            originalSurface ?: physical.surface,
+            originalSurface ?: physical?.surface,
             frameDispatcher.captureSurfaceForSize(width, height),
         ) { checkNotNull(frameDispatcher.resizeCaptureSync(width, height)) { "Cannot restore physical capture surface" } }
-        physical.resize(width, height, context?.resources?.displayMetrics?.densityDpi ?: 300)
-        physical.surface = surface
+        val density = context?.resources?.displayMetrics?.densityDpi ?: 300
+        if (physical != null) {
+            physical.resize(width, height, density)
+            physical.surface = surface
+        } else {
+            // Only a fresh, actually granted MediaProjection is used here. The
+            // stopped projection has been cleared and is never reused.
+            virtualDisplay = projection.createVirtualDisplay("SunshineVirtualDisplay", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+        }
         frameDispatcher.setVirtualSource(false)
         frameDispatcher.sourceRotation = captureDisplayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
         engineClient?.configureCanvas(width, height, autoRotateEnabled, rotationCompatEnabled)
@@ -700,21 +725,48 @@ class SunshineRuntimeManager private constructor() {
         android.util.Log.e("SunshineVirtualScreen", "Physical capture rollback failed", failure)
     }
 
-    suspend fun exitVirtualScreen(): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
+    suspend fun exitVirtualScreen(): FullscreenDisplay.Result = exitVirtualScreen(VirtualDesktopContinuity.ExitReason.EXPLICIT)
+
+    private suspend fun exitVirtualScreen(reason: VirtualDesktopContinuity.ExitReason): FullscreenDisplay.Result = withContext(Dispatchers.Main + NonCancellable) {
+        if (reason == VirtualDesktopContinuity.ExitReason.LAST_STREAM_ENDED && activeSessions.isNotEmpty())
+            return@withContext FullscreenDisplay.Result(true, tr("已有串流连接，保留虚拟屏", "Streaming resumed; keeping the virtual display"))
         if (_virtualScreenState.value.busy) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         if (!_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, tr("虚拟屏已退出", "Virtual display is already closed"))
         val previous = _virtualScreenState.value
         _virtualScreenState.value = previous.copy(busy = true)
+        SunshineLogManager.log("VIRTUAL_EXIT", "reason=${reason.name}, display=${previous.displayId}, clients=${activeSessions.size}")
         try {
             withContext(Dispatchers.IO) { virtualScreenClient?.close() }
             _virtualScreenState.value = VirtualScreenState(busy = true)
             if (previous.mode == "desktop") {
+                // A vanished independent desktop is not an explicit request to
+                // share the native phone screen. Stop the affected connection
+                // rather than reveal the user's unrelated local activity.
+                if (VirtualDesktopContinuity.unexpectedIndependentLoss(previous, reason)) {
+                    stopDesktopOutputWithoutFallback()
+                    val message = tr("独立虚拟屏意外断开，已停止串流以保护主屏内容", "The independent desktop was lost. Streaming stopped to protect the main screen.")
+                    _virtualScreenState.value = VirtualScreenState(busy = true, error = message)
+                    return@withContext FullscreenDisplay.Result(false, message)
+                }
                 // Closing Sunshine or OEM DeX must restore the primary output,
                 // not reuse the just-closed desktop's negotiated canvas.
                 if (_streamDisplayMode.value == StreamDisplayMode.DEFAULT) {
                     check(withContext(Dispatchers.IO) { restoreFullscreenDisplay() }) {
                         tr("未能恢复手机原分辨率", "Could not restore the phone's original resolution")
                     }
+                }
+                if (mediaProjection == null) {
+                    // The independent display can outlive a system-stopped primary
+                    // projection, but exiting must not expose the physical screen
+                    // or pretend to have restored its permission. Disconnect this
+                    // stream after the desktop is closed; a later connection can
+                    // request a fresh grant through the existing consent flow.
+                    stopDesktopOutputWithoutFallback()
+                    captureRecovery?.onCaptureLost()
+                    val message = tr("虚拟屏已关闭；主屏录制授权已结束，请重新授权后连接", "Virtual display closed. Grant screen capture again before reconnecting.")
+                    _virtualScreenState.value = VirtualScreenState(busy = true, error = message)
+                    SunshineLogManager.log("VIRTUAL_SCREEN", "Closed desktop without physical projection; no display 0 capture resumed")
+                    return@withContext FullscreenDisplay.Result(true, message)
                 }
                 restorePhysicalCapture()
             }
@@ -725,13 +777,26 @@ class SunshineRuntimeManager private constructor() {
                 else VirtualScreenState(busy = true, error = e.message)
             if (previous.mode == "desktop") {
                 val disconnected = withContext(Dispatchers.IO) { runCatching { virtualScreenClient?.close(); Unit } }
-                recoverPhysicalCapture(disconnected)
+                if (VirtualDesktopContinuity.unexpectedIndependentLoss(previous, reason) || mediaProjection == null)
+                    stopDesktopOutputWithoutFallback()
+                else recoverPhysicalCapture(disconnected)
             }
             FullscreenDisplay.Result(false, tr("虚拟屏退出时出现问题：${e.message}", "Could not close the virtual display: ${e.message}"))
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
             if (activeSessions.isNotEmpty()) displayModeChanges.trySend(Unit)
         }
+    }
+
+    private fun stopDesktopOutputWithoutFallback() {
+        // Keep any still-granted MediaProjection only for future explicitly
+        // started streams; detach its producer and avoid reusing the desktop
+        // input surface. End the affected clients immediately.
+        runCatching { virtualDisplay?.surface = null }
+        frameDispatcher.setVirtualSource(false)
+        frameDispatcher.stop()
+        val video = engineClient?.videoSessions().orEmpty()
+        video.forEach { engineClient?.controlVideo(it.sessionId, 3) }
     }
 
     suspend fun launchVirtualApp(component: String): Boolean = withContext(Dispatchers.IO) {
@@ -751,6 +816,8 @@ class SunshineRuntimeManager private constructor() {
         if (!previous.active || previous.mode != "desktop" || previous.systemDexMirror)
             return@withContext FullscreenDisplay.Result(false, tr("当前没有 Sunshine 虚拟桌面", "No Sunshine virtual desktop is active"))
         if (previous.busy) return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
+        if (mediaProjection == null) return@withContext FullscreenDisplay.Result(false,
+            tr("主屏录制授权已结束，请在主机重新授权或退出虚拟屏", "Main-screen capture permission ended. Reauthorize on the host or close the virtual display."))
         if (!_fullscreenBusy.compareAndSet(false, true))
             return@withContext FullscreenDisplay.Result(false, tr("显示正在切换，请稍后重试", "Display mode is changing. Try again shortly."))
         _virtualScreenState.value = previous.copy(busy = true)
@@ -975,7 +1042,12 @@ class SunshineRuntimeManager private constructor() {
             com.alkaidlab.sunshine.engine.InputBroker.setActiveClientDimensions(remaining.width, remaining.height)
         } else {
             _isStreaming.value = false
-            if (_virtualScreenState.value.active) fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen() }
+            val observed = _virtualScreenState.value
+            if (observed.active) fullscreenScope.launch(Dispatchers.Main) {
+                if (VirtualDesktopContinuity.sameDisplay(observed, _virtualScreenState.value) &&
+                    VirtualDesktopContinuity.closeAfterLastStream(activeSessions.size))
+                    exitVirtualScreen(VirtualDesktopContinuity.ExitReason.LAST_STREAM_ENDED)
+            }
             stopTelemetryLoop()
             streamStartTime = 0L
             restoreFullscreenIfIdle()
@@ -1001,6 +1073,22 @@ class SunshineRuntimeManager private constructor() {
     private fun clearStoppedProjection(projection: MediaProjection, stopProjection: Boolean) {
         Handler(Looper.getMainLooper()).post {
             if (mediaProjection !== projection) return@post
+            if (!stopProjection && hasIndependentDesktopCapture()) {
+                // MediaProjection owns display 0 and playback audio, not the
+                // separate Shizuku-created virtual desktop. On system loss,
+                // keep only the explicitly chosen independent display and its
+                // live stream. Do not auto-reacquire or fall back to display 0.
+                pauseAudioCapture()
+                audioCaptureError = tr("主屏录制已停止，独立虚拟屏画面继续传输", "Primary projection ended; independent desktop video continues.")
+                val stoppedPhysical = virtualDisplay
+                virtualDisplay = null
+                mediaProjection = null
+                runCatching { stoppedPhysical?.release() }
+                engineClient?.setCaptureAuthorized(false)
+                SunshineLogManager.log("VIRTUAL_PROJECTION_LOST", "Primary projection ended; retaining independent display=${sourceDisplayId}; physical capture/audio stopped")
+                return@post
+            }
+            SunshineLogManager.log("VIRTUAL_EXIT", "reason=${if (stopProjection) VirtualDesktopContinuity.ExitReason.PROJECTION_FAILURE else VirtualDesktopContinuity.ExitReason.PROJECTION_STOPPED}, display=${sourceDisplayId}")
             releaseCapture(stopProjection)
             SunshineLogManager.log("MEDIA_PROJ", "Capture ended; waiting for a new capture session")
             captureRecovery?.onCaptureLost()
@@ -1750,7 +1838,7 @@ class SunshineRuntimeManager private constructor() {
     fun handleKeyboardEvent(keyCode: Int, isDown: Boolean, modifiers: Int) {
         if (_virtualScreenState.value.active && keyCode == KeyEvent.KEYCODE_ESCAPE &&
             modifiers and KeyEvent.META_CTRL_ON != 0 && modifiers and KeyEvent.META_ALT_ON != 0) {
-            if (isDown) fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen() }
+            if (isDown) fullscreenScope.launch(Dispatchers.Main) { exitVirtualScreen(VirtualDesktopContinuity.ExitReason.KEYBOARD_SHORTCUT) }
             if (isDown) SunshineLogManager.log("VIRTUAL_EXIT", "Requested by Ctrl+Alt+Escape")
             return
         }

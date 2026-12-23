@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestMediaProjection(explicitRequest: Boolean = false) {
+        if (!explicitRequest && com.alkaidlab.sunshine.service.SunshineRuntimeManager.getInstance().hasIndependentDesktopCapture()) return
         if (projectionRequestPending || com.alkaidlab.sunshine.service.BootCaptureBootstrap.pending) return
         projectionRequestPending = true
         lifecycleScope.launch {

@@ -354,7 +354,10 @@ class SunshineService : Service() {
     private fun buildStatusString(net: NetworkSnapshot): String {
         val runtime = SunshineRuntimeManager.getInstance()
         if (!runtime.engineReady.value) return tr("串流引擎正在启动或恢复，暂不可连接", "Streaming engine is starting. Try connecting again shortly.")
-        if (runtime.getMediaProjection() == null) return tr("等待录屏授权；点此打开 Sunshine", "Waiting for screen capture permission. Tap to open Sunshine.")
+        if (runtime.getMediaProjection() == null) {
+            if (runtime.hasIndependentDesktopCapture()) return tr("独立虚拟屏正在串流；主屏录制及音频已停止", "Independent desktop streaming; primary capture and audio have stopped.")
+            return tr("等待录屏授权；点此打开 Sunshine", "Waiting for screen capture permission. Tap to open Sunshine.")
+        }
         val sb = StringBuilder(tr("服务运行中: ", "Service running: ")).append(net.lanIp)
         if (net.vpnIp != null) sb.append(" | VPN: ").append(net.vpnIp)
         if (net.ipv6 != null) sb.append(" | IPv6")
