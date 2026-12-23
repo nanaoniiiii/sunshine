@@ -75,9 +75,13 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
                     if (needsConsent) PrimaryButton(onClick = onRequestMediaProjection, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.ScreenShare, null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp)); Text(tr("允许屏幕录制", "Allow screen recording"))
-                    } else if (!capture) {
+                    } else if (!capture && !virtualScreen.active) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else if (sessions.isNotEmpty()) {
+                    }
+                    // An independent desktop can keep streaming even after
+                    // display-0 MediaProjection has ended. Preserve its close
+                    // control alongside any fresh capture-consent action.
+                    if (virtualScreen.active || (capture && sessions.isNotEmpty())) {
                         PrimaryButton(onClick = viewModel::toggleVirtualScreen,
                             enabled = !virtualScreen.busy && !fullscreenBusy && (virtualScreen.active || shizuku),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
@@ -104,10 +108,12 @@ fun DashboardScreen(viewModel: SunshineViewModel, onRequestMediaProjection: () -
                                     android.widget.Toast.makeText(context, tr("请打开正在提供授权的 Shizuku／Stellar 管理器", "Open the Shizuku or Stellar manager currently providing authorization"), android.widget.Toast.LENGTH_LONG).show()
                                 }
                             }) { Text(tr("打开授权管理器后重试", "Open permission manager and retry")) }
-                    } else PrimaryButton(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    } else if (capture) PrimaryButton(onClick = onOpenPairing, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Icon(Icons.Default.AddLink, null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp)); Text(tr("配对新设备", "Pair a new device"))
                     }
+                    if (!virtualScreen.active && virtualScreen.error != null && (!capture || sessions.isEmpty()))
+                        Text(virtualScreen.error.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
