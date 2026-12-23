@@ -29,6 +29,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
     private val shell = context.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
     private val thread = HandlerThread("Sunshine-Virtual-Display").apply { start() }
     private val handler = Handler(thread.looper)
+    private val virtualAudio = VirtualPlaybackAudio(shell)
     private var display: VirtualDisplay? = null
     private var nativeDexMirror: NativeDexMirror? = null
     private var localDex: SamsungLocalDex? = null
@@ -577,7 +578,24 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         return false
     }
 
+    private inline fun <T> shellIdentity(action: () -> T): T {
+        val calling = Binder.clearCallingIdentity()
+        return try { action() } finally { Binder.restoreCallingIdentity(calling) }
+    }
+    override fun startVirtualAudio(displayId: Int): Boolean = shellIdentity {
+        synchronized(this) {
+            if (mode != "desktop" || displayId <= 0 || inputDisplayId() != displayId || owner?.isBinderAlive != true) false
+            else virtualAudio.start(displayId)
+        }
+    }
+    override fun readVirtualAudio(displayId: Int, samples: Int): IntArray = shellIdentity {
+        // Audio reads must not hold the display/input service monitor.
+        virtualAudio.read(displayId, samples)
+    }
+    override fun stopVirtualAudio() = shellIdentity { virtualAudio.stop() }
+
     @Synchronized override fun closeDisplay() {
+        stopVirtualAudio()
         var restoreError: Exception? = null
         fun remember(error: Exception) {
             val first = restoreError
@@ -641,7 +659,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
         @Suppress("DEPRECATION")
         nativeDisplay?.getRealMetrics(nativeMetrics)
         return JSONObject().put("display_id", inputDisplayId() ?: -1)
-        .put("protocol_version", 11).put("build_code", com.alkaidlab.sunshine.BuildConfig.VERSION_CODE)
+        .put("protocol_version", 12).put("build_code", com.alkaidlab.sunshine.BuildConfig.VERSION_CODE)
         .put("service_uid", Process.myUid()).put("service_pid", Process.myPid())
         .put("virtual_display_flags", displayOptions?.flags ?: 0)
         .put("trusted_virtual_display_requested", displayOptions?.trusted ?: false)

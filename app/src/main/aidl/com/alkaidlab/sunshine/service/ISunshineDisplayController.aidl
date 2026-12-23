@@ -19,5 +19,8 @@ interface ISunshineDisplayController {
     String configureDesktop(int width, int height, boolean samsungDex, IBinder owner, boolean fullscreen) = 13;
     String reconfigureDisplay(int width, int height, in Surface surface, boolean fullscreen) = 14;
     void setUiLanguage(boolean english) = 15;
+    boolean startVirtualAudio(int displayId) = 16;
+    int[] readVirtualAudio(int displayId, int samples) = 17;
+    void stopVirtualAudio() = 18;
     void destroy() = 16777114;
 }

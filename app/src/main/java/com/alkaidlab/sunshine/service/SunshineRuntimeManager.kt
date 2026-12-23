@@ -597,6 +597,7 @@ class SunshineRuntimeManager private constructor() {
         var detachedPhysicalCapture: VirtualDisplay? = null
         var originalPhysicalSurface: Surface? = null
         _virtualScreenState.value = VirtualScreenState(busy = true, width = width, height = height, mode = mode)
+        if (mode == "desktop") pauseAudioCapture()
         try {
             val client = displayClient()
             client.connect()
@@ -684,6 +685,7 @@ class SunshineRuntimeManager private constructor() {
         } finally {
             preparingLocalDex = false
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
+            if (mode == "desktop") restartAudioForDisplay()
         }
     }
 
@@ -734,6 +736,7 @@ class SunshineRuntimeManager private constructor() {
         if (!_virtualScreenState.value.active) return@withContext FullscreenDisplay.Result(true, tr("虚拟屏已退出", "Virtual display is already closed"))
         val previous = _virtualScreenState.value
         _virtualScreenState.value = previous.copy(busy = true)
+        if (previous.mode == "desktop") pauseAudioCapture()
         SunshineLogManager.log("VIRTUAL_EXIT", "reason=${reason.name}, display=${previous.displayId}, clients=${activeSessions.size}")
         try {
             withContext(Dispatchers.IO) { virtualScreenClient?.close() }
@@ -785,6 +788,8 @@ class SunshineRuntimeManager private constructor() {
         } finally {
             _virtualScreenState.value = _virtualScreenState.value.copy(busy = false)
             if (activeSessions.isNotEmpty()) displayModeChanges.trySend(Unit)
+            if (previous.mode == "desktop" && !VirtualDesktopContinuity.unexpectedIndependentLoss(previous, reason))
+                restartAudioForDisplay()
         }
     }
 
@@ -1438,6 +1443,8 @@ class SunshineRuntimeManager private constructor() {
     @Volatile private var audioBufferMs = 40
     @Volatile private var audioBuffer = PcmAudioBuffer(40 * 96)
     private var audioCaptureThread: Thread? = null
+    private var audioVirtualClient: VirtualScreenClient? = null
+    private var audioVirtualDisplay = -1
     private var audioRetryCount = 0
     @Volatile private var audioCapturedFrames = 0L
     @Volatile private var audioDeliveredFrames = 0L
@@ -1533,6 +1540,9 @@ class SunshineRuntimeManager private constructor() {
         ++audioCaptureEpoch
         val record = audioRecord
         audioRecord = null
+        val scoped = audioVirtualClient
+        audioVirtualClient = null; audioVirtualDisplay = -1
+        try { scoped?.stopVirtualAudio() } catch (_: Exception) {}
         try { record?.stop() } catch (_: RuntimeException) {}
         audioCaptureThread?.interrupt()
         try { audioCaptureThread?.join(100) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
@@ -1558,6 +1568,64 @@ class SunshineRuntimeManager private constructor() {
         }, 500L)
     }
 
+    private fun restartAudioForDisplay() {
+        captureHandler.post { synchronized(this) {
+            if (!_virtualScreenState.value.busy && mediaProjection != null)
+                activeSessions.maxOfOrNull { it.audioPacketDurationMs }?.let { startAudioCapture(it) }
+        } }
+    }
+
+    // Virtual screens use an exclusive policy, not a global MediaProjection mix.
+    private fun startVirtualAudio(client: VirtualScreenClient, display: Int, samplesPerPacket: Int) {
+        synchronized(audioCaptureLock) {
+            check(audioCaptureThread?.isAlive != true) { "Previous audio reader is still stopping" }
+            check(client.startVirtualAudio(display)) { "Could not start isolated audio service" }
+            audioVirtualClient = client; audioVirtualDisplay = display
+            audioBuffer.clear(); audioCaptureError = null
+            val epoch = ++audioCaptureEpoch
+            audioCapturing = true
+            audioCaptureThread = Thread({
+                val pcm = ShortArray(960); val chunk = FloatArray(960)
+                var routeGeneration = Int.MIN_VALUE
+                try {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                    while (audioCapturing && audioCaptureEpoch == epoch) {
+                        val data = client.readVirtualAudio(display, pcm.size)
+                        if (audioCaptureEpoch != epoch) break
+                        if (data.size < 2) { Thread.sleep(10); continue }
+                        if (data[0] != routeGeneration) {
+                            routeGeneration = data[0]; audioBuffer.clear(); audioPeak = 0f
+                        }
+                        audioCaptureError = when (data[1]) {
+                            -1 -> "Independent audio routing unavailable; global capture disabled"
+                            1 -> "No exclusively virtual-display app audio"
+                            else -> null
+                        }
+                        val count = minOf(pcm.size, data.size - 2) / 2 * 2
+                        if (count > 0 && data[1] == 0) {
+                            for (i in 0 until count) pcm[i] = data[i+2].toShort()
+                            audioPeak = PlaybackAudioPcm.convert(pcm, chunk, count)
+                            audioCapturedFrames += count / 2
+                            audioBuffer.write(chunk, count)
+                        } else {
+                            // Explicit silence while no eligible UID or a route is changing.
+                            // Never leak old global PCM or capture unrelated primary audio.
+                            chunk.fill(0f); audioBuffer.write(chunk, chunk.size); audioPeak = 0f
+                            Thread.sleep(10)
+                        }
+                    }
+                } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                catch (error: Exception) {
+                    if (audioCaptureEpoch == epoch) captureHandler.post { synchronized(this) {
+                        if (audioCaptureEpoch == epoch && activeSessions.isNotEmpty()) captureFailed("Independent audio reader: ${error.message}")
+                    } }
+                }
+            }, "Sunshine-Virtual-Audio-Capture").apply { isDaemon = true; start() }
+            engineClient?.startAudio(samplesPerPacket)
+            SunshineLogManager.log("AUDIO", "Independent display audio started: display=$display")
+        }
+    }
+
     // The Android playback loopback duplicates eligible app output independently of
     // physical output routing/volume on AOSP. Never modify the device's media volume.
     @Synchronized
@@ -1575,14 +1643,26 @@ class SunshineRuntimeManager private constructor() {
         if (audioBuffer.capacityFloats < samplesPerPacket * 2) {
             audioBuffer = PcmAudioBuffer(samplesPerPacket * 2)
         }
-        if (audioCapturing) {
+        val state = _virtualScreenState.value
+        if (state.busy && state.mode == "desktop") return
+        val isolated = state.active && state.mode == "desktop" && state.displayId > 0
+        val targetDisplay = if (isolated) state.displayId else -1
+        if (audioCapturing && audioVirtualDisplay == targetDisplay) {
             engineClient?.startAudio(samplesPerPacket)
             return
         }
+        if (audioCapturing) pauseAudioCapture()
         val mp = mediaProjection ?: run {
             audioCaptureError = "MediaProjection unavailable"
             SunshineLogManager.log("AUDIO_WARN", "MediaProjection is null, cannot capture audio")
             return
+        }
+        if (isolated) {
+            try {
+                pauseAudioCapture()
+                startVirtualAudio(checkNotNull(virtualScreenClient), targetDisplay, samplesPerPacket)
+            } catch (error: Exception) { captureFailed("Independent audio routing unavailable: ${error.message}") }
+            return // No global playback mix while an independent desktop is selected.
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {

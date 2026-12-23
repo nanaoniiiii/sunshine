@@ -67,7 +67,7 @@ class VirtualScreenClient(private val context: Context, private val disconnected
         },
         alive = { it.asBinder().isBinderAlive },
         verify = { service ->
-            check(org.json.JSONObject(service.snapshot()).optInt("protocol_version") == 11) { tr("显示服务版本过旧，请重新绑定", "The display service is out of date. Update Sunshine.") }
+            check(org.json.JSONObject(service.snapshot()).optInt("protocol_version") == 12) { tr("显示服务版本过旧，请重新绑定", "The display service is out of date. Update Sunshine.") }
             service.setUiLanguage(SunshineLanguage.isEnglish())
             service.attachOwner(owner)
         },
@@ -101,6 +101,9 @@ class VirtualScreenClient(private val context: Context, private val disconnected
         connect().reconfigureDisplay(width, height, surface, fullscreen)
     suspend fun setMainPanelOff(off: Boolean): Boolean = connect().setMainPanelOff(off)
     fun close() { remote?.closeDisplay() }
+    fun startVirtualAudio(displayId: Int): Boolean = remote?.startVirtualAudio(displayId) == true
+    fun readVirtualAudio(displayId: Int, samples: Int): IntArray = remote?.readVirtualAudio(displayId, samples) ?: intArrayOf(-1, -1)
+    fun stopVirtualAudio() { remote?.stopVirtualAudio() }
     fun snapshot(): String = remote?.snapshot().orEmpty()
     fun launch(component: String): Boolean = remote?.launchApp(component) == true
     fun tasks(): String = remote?.desktopTasks() ?: "[]"
