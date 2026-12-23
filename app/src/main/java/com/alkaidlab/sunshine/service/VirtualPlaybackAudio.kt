@@ -23,24 +23,6 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
     private var record: AudioRecord? = null
     private var status = 1 // 0 = routed; 1 = no eligible app; -1 = backend unavailable
     private var firstFailure = ""
-    private var toneTest = false
-    private var toneN = 0
-    private var tone440c = 0.0; private var tone440s = 0.0
-    private var tone880c = 0.0; private var tone880s = 0.0
-    private fun resetToneTest() { toneN=0; tone440c=0.0; tone440s=0.0; tone880c=0.0; tone880s=0.0 }
-    private fun checkTone(pcm: ShortArray, count: Int) {
-        if (!toneTest) return
-        for (i in 0 until count step 2) {
-            val sample = (pcm[i].toInt()+pcm[i+1].toInt())/2.0
-            val angle = 2.0 * kotlin.math.PI * toneN / 48000
-            tone440c += sample*kotlin.math.cos(angle*440); tone440s += sample*kotlin.math.sin(angle*440)
-            tone880c += sample*kotlin.math.cos(angle*880); tone880s += sample*kotlin.math.sin(angle*880)
-            if (++toneN == 48000) {
-                Log.i("SunshineVirtualAudio", "test tones amplitude local440=${(2*kotlin.math.hypot(tone440c,tone440s)/toneN).toInt()} remote880=${(2*kotlin.math.hypot(tone880c,tone880s)/toneN).toInt()}")
-                resetToneTest()
-            }
-        }
-    }
     private val manager: AudioManager get() = shell.getSystemService(AudioManager::class.java)
     private val activityManager: ActivityManager get() = shell.getSystemService(ActivityManager::class.java)
     private val format = AudioFormat.Builder().setSampleRate(48000)
@@ -74,7 +56,7 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
             try { manager.javaClass.getMethod("unregisterAudioPolicy", policyClass).invoke(manager, old) }
             catch (error: Exception) { Log.w("SunshineVirtualAudio", "Unregister failed", error) }
         }
-        uids = emptySet(); toneTest = false; resetToneTest()
+        uids = emptySet()
     }
 
     private fun selectedUids(displayId: Int): Set<Int> {
@@ -151,9 +133,6 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
         r.startRecording()
         check(r.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Remote submix not recording" }
         uids = target; status = 0; firstFailure = ""
-        toneTest = com.alkaidlab.sunshine.BuildConfig.VERSION_NAME.contains("virtual-audio-test") && runCatching {
-            target == setOf(shell.packageManager.getApplicationInfo("com.sunshine.audiotest.remote",0).uid)
-        }.getOrDefault(false)
         Log.i("SunshineVirtualAudio", "exclusive audio route active for ${target.size} virtual-display UID(s)")
     }
 
@@ -184,7 +163,6 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
         val read = try { r.read(pcm, 0, n, AudioRecord.READ_BLOCKING) } catch (_: Exception) { -1 }
         if (read < 0) { releaseRoute(); status = -1; return@synchronized intArrayOf(generation, status) }
         val count = read / 2 * 2
-        checkTone(pcm, count)
         return@synchronized IntArray(count + 2) { i -> when (i) { 0 -> generation; 1 -> status; else -> pcm[i-2].toInt() } }
     }
 }
