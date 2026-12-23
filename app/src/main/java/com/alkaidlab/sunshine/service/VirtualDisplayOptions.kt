@@ -5,7 +5,14 @@ internal object VirtualDisplayOptions {
     data class Selection(val flags: Int, val trusted: Boolean, val unlocked: Boolean, val decorations: Boolean)
 
     fun select(base: Int, sdk: Int, field: (String) -> Int, granted: (String) -> Boolean): Selection {
-        var flags = base or field("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH") or field("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL")
+        // A desktop is not an external presentation target. A public presentation
+        // display lets a primary-screen app discover it and place a full-screen
+        // Presentation window above the intended desktop app. Use an own-content
+        // private display, so only the owner and UIDs already on it have access.
+        // Stable Android flag values: PUBLIC=1, PRESENTATION=2, OWN_CONTENT_ONLY=8,
+        // AUTO_MIRROR=16. Explicitly reject all three exposure/mirroring flags.
+        var flags = (base and (1 or 2 or 16).inv()) or 8 or
+            field("VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH") or field("VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL")
         val trustFlag = field("VIRTUAL_DISPLAY_FLAG_TRUSTED")
         val trusted = trustFlag != 0 && granted("android.permission.ADD_TRUSTED_DISPLAY")
         // Keep a focused window on the secondary display, even while the primary

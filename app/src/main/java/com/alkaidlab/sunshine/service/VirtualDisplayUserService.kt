@@ -158,7 +158,7 @@ class VirtualDisplayUserService(context: Context) : ISunshineDisplayController.S
                 }
             }
             val options = VirtualDisplayOptions.select(
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
                 Build.VERSION.SDK_INT, ::flag,
                 { Process.myUid() == 0 || shell.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
             )
