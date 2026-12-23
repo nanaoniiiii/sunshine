@@ -122,7 +122,29 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
         val result = manager.javaClass.getMethod("registerAudioPolicy", policyClass).invoke(manager, nextPolicy) as Int
         check(result == 0) { "AudioPolicy registration=$result" }
         policy = nextPolicy
-        val r = policyClass.getMethod("createAudioRecordSink", mixClass).invoke(nextPolicy, mix) as? AudioRecord
+        // AudioPolicy's convenience sink may use ActivityThread's app package
+        // rather than the actual shell UID. Build the same registered mix sink
+        // with the real shell attribution on Android versions supporting it.
+        val builder = AudioRecord.Builder()
+        val contextSetter = runCatching { builder.javaClass.getMethod("setContext", Context::class.java) }.getOrNull()
+        val r = if (contextSetter != null) {
+            val attrs = AudioAttributes.Builder()
+            attrs.javaClass.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType).invoke(attrs, 8)
+            val address = mixClass.getMethod("getRegistration").invoke(mix)
+            attrs.javaClass.getMethod("addTag", String::class.java).invoke(attrs, "addr=$address")
+            attrs.javaClass.getMethod("addTag", String::class.java).invoke(attrs, "fixedVolume")
+            val input = AudioFormat.Builder(format).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+            val recordingContext = if (android.os.Build.VERSION.SDK_INT >= 31 &&
+                android.os.Process.myUid() == 2000 &&
+                shell.packageManager.getApplicationInfo("com.android.shell", 0).uid == android.os.Process.myUid()) {
+                ShellRecordingContext(shell)
+            } else shell
+            contextSetter.invoke(builder, recordingContext)
+            builder.javaClass.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(builder, attrs.build())
+            builder.setAudioFormat(input).setBufferSizeInBytes(
+                AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            ).build()
+        } else policyClass.getMethod("createAudioRecordSink", mixClass).invoke(nextPolicy, mix) as? AudioRecord
             ?: error("AudioPolicy returned no record")
         record = r
         check(r.state == AudioRecord.STATE_INITIALIZED) { "Remote submix not initialized" }
@@ -135,7 +157,7 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
         Log.i("SunshineVirtualAudio", "exclusive audio route active for ${target.size} virtual-display UID(s)")
     }
 
-    /** [generation, status, signed PCM samples...]. Nonblocking to leave the
+    /** [generation, status, signed PCM samples...]. A bounded 10 ms read leaves the
      * display service free for input and teardown. A UID change invalidates all
      * old PCM in the host's buffer. Never fall back to a global capture. */
     fun read(displayId: Int, samples: Int): IntArray = synchronized(lock) {
@@ -159,10 +181,19 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
         }
         val r = record ?: return@synchronized intArrayOf(generation, status)
         val pcm = ShortArray(n)
-        val read = try { r.read(pcm, 0, n, AudioRecord.READ_NON_BLOCKING) } catch (_: Exception) { -1 }
+        val read = try { r.read(pcm, 0, n, AudioRecord.READ_BLOCKING) } catch (_: Exception) { -1 }
         if (read < 0) { releaseRoute(); status = -1; return@synchronized intArrayOf(generation, status) }
         val count = read / 2 * 2
         checkTone(pcm, count)
         return@synchronized IntArray(count + 2) { i -> when (i) { 0 -> generation; 1 -> status; else -> pcm[i-2].toInt() } }
     }
+}
+
+/** A Shizuku starter can retain the launching app's attribution even after
+ * createPackageContext. Use the actual, package-manager verified shell UID. */
+@androidx.annotation.RequiresApi(31)
+private class ShellRecordingContext(base: Context) : android.content.ContextWrapper(base) {
+    private val identity = android.content.AttributionSource.Builder(android.os.Process.myUid())
+        .setPackageName("com.android.shell").build()
+    override fun getAttributionSource(): android.content.AttributionSource = identity
 }

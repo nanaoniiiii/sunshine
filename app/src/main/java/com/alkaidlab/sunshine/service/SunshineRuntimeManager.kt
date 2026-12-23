@@ -1607,6 +1607,10 @@ class SunshineRuntimeManager private constructor() {
                             audioPeak = PlaybackAudioPcm.convert(pcm, chunk, count)
                             audioCapturedFrames += count / 2
                             audioBuffer.write(chunk, count)
+                        } else if (data[1] == 0) {
+                            // A live route may briefly have no data. Do not insert
+                            // fake silence into its real-time PCM stream.
+                            Thread.sleep(2)
                         } else {
                             // Explicit silence while no eligible UID or a route is changing.
                             // Never leak old global PCM or capture unrelated primary audio.
