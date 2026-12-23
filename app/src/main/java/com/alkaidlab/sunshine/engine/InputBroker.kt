@@ -51,7 +51,7 @@ object InputBroker {
     private var downTime = 0L
     private var modifiers = 0
     private data class Finger(val androidId: Int, var x: Float, var y: Float, var pressure: Float,
-        val startX: Float = x, val startY: Float = y, var moves: Int = 0, var multi: Boolean = false)
+        val startX: Float = x, val startY: Float = y, var moves: Int = 0)
     private var touchDiagnostics = 0
     private val fingers = linkedMapOf<Long, Finger>()
     private val touchStaging = TouchEventStaging()
@@ -135,7 +135,7 @@ object InputBroker {
                 val end = if (valid) position(x * width, y * height, width, height).let { TouchReleasePolicy.Point(it.first, it.second) } else null
                 val start = TouchReleasePolicy.Point(finger.startX, finger.startY)
                 val last = TouchReleasePolicy.Point(finger.x, finger.y)
-                val chosen = TouchReleasePolicy.resolve(start, last, end, inputWidth, inputHeight, finger.moves, !finger.multi)
+                val chosen = TouchReleasePolicy.resolve(last, end, inputWidth, inputHeight)
                 if (com.alkaidlab.sunshine.BuildConfig.VERSION_NAME.contains("controller-display-test") && finger.moves > 0 && touchDiagnostics++ < 40) {
                     android.util.Log.d("SunshineTouch", "${if (id == -1L) "mouse" else "direct"} moves=${finger.moves} dragDy=${(last.y-start.y).toInt()} releaseDy=${end?.let { (it.y-last.y).toInt() }} corrected=${chosen!=end} display=$sourceDisplayId")
                 }
@@ -155,7 +155,6 @@ object InputBroker {
                 var occupied = 0
                 for (finger in fingers.values) occupied = occupied or (1 shl finger.androidId)
                 fingers[id] = Finger(Integer.numberOfTrailingZeros(occupied.inv()), px, py, pressure)
-                if (fingers.size > 1) fingers.values.forEach { it.multi = true }
                 emit(if (fingers.size == 1) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_POINTER_DOWN, id)
             }
             3 -> { fingers[id]?.let { it.x = px; it.y = py; it.pressure = pressure; it.moves++; emit(MotionEvent.ACTION_MOVE) } }

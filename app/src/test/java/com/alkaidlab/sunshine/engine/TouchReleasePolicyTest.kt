@@ -5,21 +5,22 @@ import org.junit.Test
 
 class TouchReleasePolicyTest {
     private fun p(x: Float, y: Float) = TouchReleasePolicy.Point(x,y)
-    @Test fun upAndDownDragMayNotJumpBackToStartOnRelease() {
-        val top = p(500f,200f); val bottom = p(500f,900f)
-        assertEquals(bottom, TouchReleasePolicy.resolve(top,bottom,top,1200,2608,12,true))
-        assertEquals(top, TouchReleasePolicy.resolve(bottom,top,bottom,1200,2608,12,true))
+    @Test fun realS20ReleaseJumpDoesNotCauseReverseFling() {
+        // Captured S20 gestures: -785px then -427px at release; +785px then -1185px.
+        val upper = p(1600f,427f); val lower = p(1600f,1185f)
+        assertEquals(upper, TouchReleasePolicy.resolve(upper,p(1600f,0f),3200,1440))
+        assertEquals(lower, TouchReleasePolicy.resolve(lower,p(1600f,0f),3200,1440))
+        assertEquals(lower, TouchReleasePolicy.resolve(lower,p(0f,0f),3200,1440))
     }
-    @Test fun legitimateFinalMoveAndShortTapRemainUnchanged() {
-        val start=p(500f,200f); val last=p(500f,900f); val final=p(500f,930f)
-        assertEquals(final, TouchReleasePolicy.resolve(start,last,final,1200,2608,12,true))
-        assertEquals(start, TouchReleasePolicy.resolve(start,p(500f,204f),start,1200,2608,2,true))
-        assertEquals(start, TouchReleasePolicy.resolve(start,last,start,1200,2608,12,false))
-        assertEquals(start, TouchReleasePolicy.resolve(start,p(500f,220f),start,1200,2608,2,true))
+    @Test fun nearbyFinalPointIsKept() {
+        val last=p(500f,900f); val end=p(506f,914f)
+        assertEquals(end, TouchReleasePolicy.resolve(last,end,1200,2608))
+        assertEquals(last, TouchReleasePolicy.resolve(last,p(500f,600f),1200,2608))
+        assertEquals(last, TouchReleasePolicy.resolve(last,last,1200,2608))
     }
     @Test fun malformedReleaseStillTerminatesAtLastValidPoint() {
-        val start=p(0f,0f); val last=p(100f,200f)
-        assertEquals(last, TouchReleasePolicy.resolve(start,last,null,1200,2608,3,true))
-        assertEquals(last, TouchReleasePolicy.resolve(start,last,p(Float.NaN,0f),1200,2608,3,true))
+        val last=p(100f,200f)
+        assertEquals(last, TouchReleasePolicy.resolve(last,null,1200,2608))
+        assertEquals(last, TouchReleasePolicy.resolve(last,p(Float.NaN,0f),1200,2608))
     }
 }
