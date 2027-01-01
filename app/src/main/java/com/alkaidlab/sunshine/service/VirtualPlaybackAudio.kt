@@ -123,9 +123,19 @@ internal class VirtualPlaybackAudio(private val shell: Context) {
             } else shell
             contextSetter.invoke(builder, recordingContext)
             builder.javaClass.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(builder, attrs.build())
-            builder.setAudioFormat(input).setBufferSizeInBytes(
-                AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-            ).build()
+            // This code runs as the authorized shell service. Do not assume it
+            // retains record permission; the caller releases the registered mix on failure.
+            if (recordingContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                throw SecurityException("Virtual playback capture requires RECORD_AUDIO")
+            }
+            try {
+                builder.setAudioFormat(input).setBufferSizeInBytes(
+                    AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                ).build()
+            } catch (denied: SecurityException) {
+                throw IllegalStateException("Virtual playback capture permission denied", denied)
+            }
         } else policyClass.getMethod("createAudioRecordSink", mixClass).invoke(nextPolicy, mix) as? AudioRecord
             ?: error("AudioPolicy returned no record")
         record = r
