@@ -91,6 +91,7 @@ class DeviceValidationInstrumentation : Instrumentation() {
                     "capture-resize" -> validateCaptureResize(report)
                     "capture-recovery" -> validateCaptureRecovery(report)
                     "encoder-geometry" -> validateEncoderGeometry(report)
+                    "remote-cursor" -> validateRemoteCursor(report)
                     "management" -> validateManagement(report)
                     "display" -> validateDisplay(report)
                     else -> error("Unknown validation operation: $operation")
@@ -105,6 +106,81 @@ class DeviceValidationInstrumentation : Instrumentation() {
             result.putString("metrics", report.toString())
             finish(Activity.RESULT_CANCELED, result)
         } finally { Thread.setDefaultUncaughtExceptionHandler(previousHandler) }
+    }
+
+    /** Real EGL/SurfaceTexture/ImageReader pixels; no screen-recording or input permissions needed. */
+    private suspend fun validateRemoteCursor(report: JSONObject) {
+        val width = 640; val height = 360
+        val sizes = listOf(640 to 360, 360 to 640)
+        val readers = sizes.map { (w,h) -> ImageReader.newInstance(w,h,PixelFormat.RGBA_8888,3) }
+        val dispatcher = SunshineFrameDispatcher()
+        val color = Color.rgb(40,120,180)
+        data class Whites(val count: Int, val minX: Int, val minY: Int, val maxX: Int, val maxY: Int)
+        fun whites(image: Image): Whites {
+            val p = image.planes[0]
+            var count=0; var minX=image.width; var minY=image.height; var maxX=-1; var maxY=-1
+            for(y in 0 until image.height) for(x in 0 until image.width) {
+                val i=y*p.rowStride+x*p.pixelStride
+                if ((p.buffer.get(i).toInt() and 255) > 235 && (p.buffer.get(i+1).toInt() and 255) > 235 &&
+                    (p.buffer.get(i+2).toInt() and 255) > 235) {
+                    count++; minX=minOf(minX,x); minY=minOf(minY,y); maxX=maxOf(maxX,x); maxY=maxOf(maxY,y)
+                }
+            }
+            return Whites(count,minX,minY,maxX,maxY)
+        }
+        suspend fun checkFrame(reader: ImageReader, point: com.alkaidlab.sunshine.service.RemoteCursorGeometry.Point?): Whites =
+            withTimeout(5000) {
+                while (true) {
+                    val image=reader.acquireLatestImage()
+                    if (image != null) {
+                        val observed=image.use { whites(it) }
+                        val expected=point?.let { com.alkaidlab.sunshine.service.RemoteCursorGeometry.toTarget(
+                            it,width,height,reader.width,reader.height,0) }
+                        val matches=if(expected==null) observed.count==0 else observed.count in 10..500 &&
+                            observed.minX >= expected.x-1 && observed.minX <= expected.x+5 &&
+                            observed.minY >= expected.y-1 && observed.minY <= expected.y+7 &&
+                            observed.maxX <= expected.x+24 && observed.maxY <= expected.y+35
+                        if(matches) return@withTimeout observed
+                    }
+                    delay(20)
+                }
+                error("unreachable")
+            }
+        try {
+            dispatcher.configure(com.alkaidlab.sunshine.service.StreamingSettings(repeatFrames=false,remoteCursorOverlay=true))
+            val source=dispatcher.start(width,height)
+            readers.forEach { dispatcher.addSurface(it.surface,it.width,it.height,30) }
+            delay(250)
+            stage("cursor-static-source-baseline")
+            val canvas=source.lockCanvas(null)
+            try { canvas.drawColor(color) } finally { source.unlockCanvasAndPost(canvas) }
+            readers.forEach { checkFrame(it,null) }
+            val moved=JSONArray()
+            for(point in listOf(com.alkaidlab.sunshine.service.RemoteCursorGeometry.Point(160f,90f,width,height),
+                com.alkaidlab.sunshine.service.RemoteCursorGeometry.Point(480f,270f,width,height))) {
+                stage("cursor-only-move-"+point.x)
+                dispatcher.updateRemoteCursor(point)
+                readers.forEach { reader ->
+                    val actual=checkFrame(reader,point)
+                    moved.put(JSONObject().put("target","${reader.width}x${reader.height}")
+                        .put("x",point.x).put("y",point.y).put("whitePixels",actual.count)
+                        .put("minX",actual.minX).put("minY",actual.minY))
+                }
+            }
+            stage("cursor-hide-no-source-redraw")
+            dispatcher.updateRemoteCursor(null)
+            readers.forEach { checkFrame(it,null) }
+            stage("cursor-disabled-no-overlay")
+            dispatcher.configure(com.alkaidlab.sunshine.service.StreamingSettings(repeatFrames=false,remoteCursorOverlay=false))
+            dispatcher.updateRemoteCursor(com.alkaidlab.sunshine.service.RemoteCursorGeometry.Point(160f,90f,width,height))
+            delay(250)
+            val c=source.lockCanvas(null); try { c.drawColor(color) } finally { source.unlockCanvasAndPost(c) }
+            readers.forEach { checkFrame(it,null) }
+            report.put("cursorMoves",moved).put("staticSource",true).put("hideCleared",true).put("disabledHidden",true)
+        } finally {
+            readers.forEach { dispatcher.removeSurfaceSync(it.surface) }
+            dispatcher.stop(); readers.forEach { it.close() }
+        }
     }
 
     private fun validateEncoderGeometry(report: JSONObject) {

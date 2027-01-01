@@ -27,6 +27,6 @@ data class SettingsDraft(val values: Map<String, String>) {
             "hevc_mode" to c.hevcMode, "auto_rotate" to c.autoRotate, "auto_scale" to c.autoScale, "rotation_compat" to c.rotationCompat, "virtual_screen_mode" to c.virtualScreenMode, "virtual_screen_density" to c.virtualScreenDensity,
             "max_bitrate" to c.maxBitrate, "min_bitrate" to c.minBitrate, "port" to c.port,
             "web_port" to c.webPort, "address_family" to c.addressFamily, "max_stream_fps" to c.maxStreamFps,
-            "repeat_frames" to c.repeatFrames, "audio_buffer_ms" to c.audioBufferMs, "wifi_low_latency" to c.wifiLowLatency))
+            "remote_cursor_overlay" to c.remoteCursorOverlay, "repeat_frames" to c.repeatFrames, "audio_buffer_ms" to c.audioBufferMs, "wifi_low_latency" to c.wifiLowLatency))
     }
 }

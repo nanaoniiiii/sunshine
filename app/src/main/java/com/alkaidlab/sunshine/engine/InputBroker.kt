@@ -111,6 +111,20 @@ object InputBroker {
             width.coerceAtLeast(1), height.coerceAtLeast(1),
             CaptureGeometry.compatibilityTurn(captureWidth, captureHeight, width, height, displayRotation, rotationCompat))
     }
+    @Volatile private var cursorEnabled = false
+    @JvmStatic @Synchronized fun setRemoteCursorEnabled(enabled: Boolean) {
+        if (!enabled && cursorEnabled) publishCursor(false)
+        cursorEnabled = enabled
+    }
+    private fun publishCursor(visible: Boolean) {
+        if (!cursorEnabled) return
+        val point = if (visible) {
+            val mapped = position(mouseX, mouseY, clientWidth, clientHeight)
+            com.alkaidlab.sunshine.service.RemoteCursorGeometry.fromDisplay(mapped.first, mapped.second, inputWidth, inputHeight, captureWidth, captureHeight)
+        } else null
+        SunshineRuntimeManager.getInstance().updateRemoteCursor(sourceDisplayId, captureWidth, captureHeight,
+            point?.x ?: 0f, point?.y ?: 0f, point != null)
+    }
     private fun emit(action: Int, changed: Long? = null) {
         if (fingers.isEmpty()) return
         touchStaging.begin()
@@ -147,6 +161,7 @@ object InputBroker {
             return
         }
         if (!valid || !pressure.isFinite()) return
+        if (type == 1 && id != -1L) publishCursor(false)
         val (px, py) = position(x * width, y * height, width, height)
         when (type) {
             1 -> {
@@ -160,24 +175,29 @@ object InputBroker {
             3 -> { fingers[id]?.let { it.x = px; it.y = py; it.pressure = pressure; it.moves++; emit(MotionEvent.ACTION_MOVE) } }
         }
     }
-    @JvmStatic @Synchronized fun reset() { if (fingers.isNotEmpty()) emit(MotionEvent.ACTION_CANCEL); fingers.clear() }
+    @JvmStatic @Synchronized fun reset() { if (fingers.isNotEmpty()) emit(MotionEvent.ACTION_CANCEL); fingers.clear(); publishCursor(false) }
     @JvmStatic @Synchronized fun clearClient(client: Long) {
         val owned = fingers.keys.filter { it >= 0 && (it ushr 32) == client }
         owned.forEach { id -> emit(if (fingers.size == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_POINTER_UP, id); fingers.remove(id) }
     }
     @JvmStatic @Synchronized fun absoluteMouse(x: Float, y: Float, width: Int, height: Int) {
+        if (!x.isFinite() || !y.isFinite() || width <= 0 || height <= 0) return
         setActiveClientDimensions(width, height)
-        mouseX = x; mouseY = y
+        mouseX = x.coerceIn(0f, width.toFloat()); mouseY = y.coerceIn(0f, height.toFloat())
+        publishCursor(true)
         fingers[-1L]?.let { val p = position(x, y, width, height); it.x = p.first; it.y = p.second; it.moves++; emit(MotionEvent.ACTION_MOVE) }
     }
     @JvmStatic @Synchronized fun relativeMouse(x: Int, y: Int) {
         absoluteMouse((mouseX + x).coerceIn(0f, clientWidth.toFloat()), (mouseY + y).coerceIn(0f, clientHeight.toFloat()), clientWidth, clientHeight)
     }
     @JvmStatic @Synchronized fun mouseButton(button: Int, down: Int) {
+        if (down !in 0..1 || (button != 1 && button != 3)) return
+        publishCursor(true)
         if (button == 1) nativeTouch(if (down == 1) 1 else 2, -1L, mouseX / clientWidth, mouseY / clientHeight, 1f, clientWidth, clientHeight)
         else if (button == 3) SunshineRuntimeManager.getInstance().handleKeyboardEvent(KeyEvent.KEYCODE_BACK, down == 1, 0)
     }
     @JvmStatic @Synchronized fun scroll(horizontal: Int, vertical: Int) {
+        publishCursor(true)
         val point = position(mouseX, mouseY, clientWidth, clientHeight)
         // Scroll axes require the pointer-coordinate constructor.
         val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })

@@ -268,6 +268,7 @@ class SunshineApiServer(
             experimentalDesktopHighRefresh = (confMap["experimental_desktop_high_refresh"] == "true").toString(),
             addressFamily = confMap["address_family"] ?: "both",
             maxStreamFps = confMap["max_stream_fps"] ?: "240",
+            remoteCursorOverlay = confMap["remote_cursor_overlay"] ?: "false",
             repeatFrames = confMap["repeat_frames"] ?: "true",
             audioBufferMs = confMap["audio_buffer_ms"] ?: "40",
             wifiLowLatency = confMap["wifi_low_latency"] ?: "true",

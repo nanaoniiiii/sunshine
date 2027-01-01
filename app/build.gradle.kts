@@ -54,6 +54,7 @@ android {
         }
         create("validation") {
             initWith(getByName("release"))
+            if (providers.gradleProperty("cursorValidationIsolated").orNull == "true") applicationIdSuffix = ".cursorvalidation"
             matchingFallbacks += listOf("release")
         }
     }

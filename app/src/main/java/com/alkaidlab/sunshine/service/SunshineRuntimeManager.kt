@@ -334,6 +334,8 @@ class SunshineRuntimeManager private constructor() {
                 val settings = StreamingSettings.from(props)
                 _streamingSettings.value = settings
                 frameDispatcher.configure(settings)
+                com.alkaidlab.sunshine.engine.InputBroker.setRemoteCursorEnabled(settings.remoteCursorOverlay)
+                engineClient?.configureRemoteCursor(settings.remoteCursorOverlay)
                 engineClient?.configureVideo(configuredMinBitrate, configuredMaxBitrate, settings.maxFps)
                 if (audioBufferMs != settings.audioBufferMs) {
                     audioBuffer = PcmAudioBuffer(maxOf(settings.audioBufferMs * 96, audioPacketFloats))
@@ -1036,6 +1038,7 @@ class SunshineRuntimeManager private constructor() {
         appSessionGuard?.detach(callerThreadId)
         val deadSession = activeSessions.find { it.videoThreadId == callerThreadId } ?: return
         activeSessions.remove(deadSession)
+        frameDispatcher.updateRemoteCursor(null)
         deadSession.surface?.let { surface ->
             // The synchronous Binder callback keeps native AMediaCodec_stop behind EGL teardown.
             frameDispatcher.removeSurfaceSync(surface)
@@ -1823,6 +1826,12 @@ class SunshineRuntimeManager private constructor() {
                 method.invoke(im, event, 0) == true
             }
         } catch (_: Exception) { false }
+    }
+
+    fun updateRemoteCursor(displayId: Int, width: Int, height: Int, x: Float, y: Float, visible: Boolean) {
+        if (SunshineEngineBridge.updateRemoteCursor(displayId, width, height, x, y, visible)) return
+        if (activeSessions.isEmpty() || displayId != sourceDisplayId || _virtualScreenState.value.busy) return
+        frameDispatcher.updateRemoteCursor(if (visible) RemoteCursorGeometry.Point(x, y, width, height) else null)
     }
 
     fun injectMotionEvent(event: MotionEvent) {

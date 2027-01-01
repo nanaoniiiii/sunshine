@@ -94,6 +94,7 @@ class SunshineEngineService : Service() {
 
         override fun shutdown() { mainHandler.post { terminate() } }
         // Do not take the host callback lock: configuration can arrive inside streamStarted.
+        override fun configureRemoteCursor(enabled: Boolean) { InputBroker.setRemoteCursorEnabled(enabled) }
         override fun configureVideo(minimum: Int, maximum: Int, maxFps: Int) {
             NativeServer.configureVideo(minimum, maximum, maxFps)
         }

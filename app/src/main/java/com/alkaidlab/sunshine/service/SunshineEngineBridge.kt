@@ -69,6 +69,12 @@ object SunshineEngineBridge {
         try { host?.remoteInput() } catch (_: RemoteException) {}
     }
 
+    fun updateRemoteCursor(displayId: Int, width: Int, height: Int, x: Float, y: Float, visible: Boolean): Boolean {
+        val callback = host ?: return false
+        try { callback.remoteCursor(displayId, width, height, x, y, visible) } catch (_: RemoteException) {}
+        return true
+    }
+
     fun injectMotion(event: MotionEvent): Boolean {
         val callback = host ?: return false
         try { callback.motionEvent(event) } catch (_: RemoteException) {}

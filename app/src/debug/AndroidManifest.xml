@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <instrumentation
         android:name="com.alkaidlab.sunshine.validation.DeviceValidationInstrumentation"
-        android:targetPackage="com.alkaidlab.sunshine"
+        android:targetPackage="${applicationId}"
         android:functionalTest="true" />
     <application>
         <activity

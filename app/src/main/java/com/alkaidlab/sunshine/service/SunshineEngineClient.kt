@@ -107,6 +107,9 @@ class SunshineEngineClient(private val context: Context) {
                 if (current()) runtime.reportEncoderError(error)
             }
             override fun remoteInput() { if (current()) runtime.onRemoteInput() }
+            override fun remoteCursor(displayId: Int, captureWidth: Int, captureHeight: Int, x: Float, y: Float, visible: Boolean) {
+                if (current()) runtime.updateRemoteCursor(displayId, captureWidth, captureHeight, x, y, visible)
+            }
             override fun motionEvent(event: MotionEvent) {
                 try { if (current()) runtime.injectMotionEvent(event) } finally { event.recycle() }
             }
@@ -143,6 +146,7 @@ class SunshineEngineClient(private val context: Context) {
                         remote.configureEncoders(runtime.encoderH264, runtime.encoderHevc,
                             EncoderCapabilities.encoders.filter { it.mime == "video/avc" }.map { it.name }.distinct().toTypedArray(),
                             EncoderCapabilities.encoders.filter { it.mime == "video/hevc" }.map { it.name }.distinct().toTypedArray())
+                        remote.configureRemoteCursor(runtime.streamingSettings.value.remoteCursorOverlay)
                         remote.configureVideo(runtime.configuredMinBitrate, runtime.configuredMaxBitrate, runtime.streamingSettings.value.maxFps)
                         val capture = runtime.getCaptureDimensions(1, 1)
                         val rotation = canvasRotation(runtime, runtime.autoRotateEnabled, runtime.rotationCompatEnabled)
@@ -278,6 +282,9 @@ class SunshineEngineClient(private val context: Context) {
             EncoderCapabilities.encoders.filter { it.mime == "video/hevc" }.map { it.name }.distinct().toTypedArray()) } catch (_: RemoteException) {}
     }
 
+    fun configureRemoteCursor(enabled: Boolean) {
+        try { engine?.configureRemoteCursor(enabled) } catch (_: RemoteException) {}
+    }
     fun configureVideo(minimum: Int, maximum: Int, maxFps: Int) {
         try { engine?.configureVideo(minimum, maximum, maxFps) } catch (_: RemoteException) {}
     }

@@ -130,6 +130,7 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                     Text(tr("主屏分辨率与比例在首页“串流状态”右侧选择：默认跟随手机，全屏跟随 Moonlight。独立 Sunshine 桌面始终跟随 Moonlight 请求。", "Choose Default or Fullscreen under Streaming status for the main display. The independent Sunshine desktop always uses the Moonlight request."),
                         style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     SettingSwitch(tr("静态画面持续补帧", "Repeat frames on static content"), tr("关闭可减少静止画面的送帧；遇到停顿时请开启", "Turn off to send fewer frames for static content. Turn on if playback stutters."), current.checked("repeat_frames"), true) { edit("repeat_frames", it.toString()) }
+                    SettingSwitch(tr("串流内显示鼠标指针", "Draw remote cursor in stream"), tr("适合 Quest 等不显示本地光标的客户端；若出现双指针请关闭。触摸操作时隐藏。", "Use for clients such as Quest that do not display a local cursor. Turn off if you see two cursors. Hidden during touch input."), current["remote_cursor_overlay"] == "true") { edit("remote_cursor_overlay", it.toString()) }
                 } }
                 item { SectionCard(tr("虚拟屏", "Virtual display"), Icons.Default.DesktopWindows) {
                     val mode = current["virtual_screen_mode"]

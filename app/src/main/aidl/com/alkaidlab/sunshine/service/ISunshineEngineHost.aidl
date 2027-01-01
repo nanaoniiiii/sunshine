@@ -21,4 +21,5 @@ interface ISunshineEngineHost {
     oneway void controllerState(int id, int buttons, float lx, float ly, float rx, float ry, float lt, float rt);
     oneway void controllerRemoved(int id);
     oneway void textEvent(String text);
+    oneway void remoteCursor(int displayId, int captureWidth, int captureHeight, float x, float y, boolean visible);
 }

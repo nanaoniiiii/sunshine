@@ -31,6 +31,7 @@ data class ConfigResponse(
     @SerializedName("auto_scale") val autoScale: String = "true",
     @SerializedName("address_family") val addressFamily: String = "both",
     @SerializedName("max_stream_fps") val maxStreamFps: String = "240",
+    @SerializedName("remote_cursor_overlay") val remoteCursorOverlay: String = "false",
     @SerializedName("repeat_frames") val repeatFrames: String = "true",
     @SerializedName("audio_buffer_ms") val audioBufferMs: String = "40",
     @SerializedName("wifi_low_latency") val wifiLowLatency: String = "true",

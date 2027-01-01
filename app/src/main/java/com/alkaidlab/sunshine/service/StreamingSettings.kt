@@ -5,7 +5,8 @@ data class StreamingSettings(
     val repeatFrames: Boolean = true,
     val audioBufferMs: Int = 40,
     val wifiLowLatency: Boolean = true,
-    val rotationCompat: Boolean = false
+    val rotationCompat: Boolean = false,
+    val remoteCursorOverlay: Boolean = false
 ) {
     companion object {
         fun from(properties: Map<String, String>): StreamingSettings = StreamingSettings(
@@ -13,7 +14,8 @@ data class StreamingSettings(
             repeatFrames = properties["repeat_frames"] != "false",
             audioBufferMs = properties["audio_buffer_ms"]?.toIntOrNull()?.coerceIn(20, 100) ?: 40,
             wifiLowLatency = properties["wifi_low_latency"] != "false",
-            rotationCompat = properties["rotation_compat"] == "true"
+            rotationCompat = properties["rotation_compat"] == "true",
+            remoteCursorOverlay = properties["remote_cursor_overlay"] == "true"
         )
 
         fun validate(properties: Map<String, String>): String? {
@@ -26,7 +28,7 @@ data class StreamingSettings(
             for (key in listOf("encoder_h264", "encoder_hevc")) {
                 properties[key]?.let { if (it.length !in 1..128 || !it.matches(Regex("[A-Za-z0-9_.-]+"))) return "$key must be auto or a codec name" }
             }
-            for (key in listOf("repeat_frames", "wifi_low_latency", "rotation_compat", "experimental_samsung_dex", "experimental_desktop_high_refresh")) {
+            for (key in listOf("remote_cursor_overlay", "repeat_frames", "wifi_low_latency", "rotation_compat", "experimental_samsung_dex", "experimental_desktop_high_refresh")) {
                 properties[key]?.let { if (it !in listOf("true", "false")) return "$key must be true or false" }
             }
             properties["virtual_screen_mode"]?.let { if (it !in listOf("desktop", "screen_off")) return "virtual_screen_mode must be desktop or screen_off" }

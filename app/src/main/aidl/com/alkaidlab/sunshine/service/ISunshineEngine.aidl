@@ -13,4 +13,5 @@ interface ISunshineEngine {
     String videoSnapshot();
     boolean controlVideo(long sessionId, int operation, int value);
     void setCaptureAuthorized(boolean authorized);
+    void configureRemoteCursor(boolean enabled);
 }

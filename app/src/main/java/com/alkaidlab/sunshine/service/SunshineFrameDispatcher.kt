@@ -35,7 +35,8 @@ class SunshineFrameDispatcher {
         var telemetryHandoffNs: Long = 0,
         @Volatile var measuredHandoffMs: Double? = null,
         @Volatile var measuredFps: Double = 0.0,
-        var failureCount: Int = 0
+        var failureCount: Int = 0,
+        var lastCursorVersion: Long = -1
     )
 
     @Volatile private var stopping = false
@@ -46,6 +47,39 @@ class SunshineFrameDispatcher {
     private var eglConfig: EGLConfig? = null
     private var eglContext: EGLContext? = null
     private var dummySurface: EGLSurface? = null
+
+    private val cursorRenderer = RemoteCursorRenderer()
+    private var cursor: RemoteCursorGeometry.Point? = null // GL thread only
+    private var cursorVersion = 0L
+    private val cursorLock = Any()
+    private var pendingCursor: RemoteCursorGeometry.Point? = null
+    private var cursorPosted = false
+    private var pendingCursorGeneration = 0L
+    private val cursorRunnable = Runnable {
+        val (point, generation) = synchronized(cursorLock) {
+            cursorPosted = false
+            pendingCursor to pendingCursorGeneration
+        }
+        if (!isRunning || generation != sourceGeneration) return@Runnable
+        val next = point?.takeIf { settings.remoteCursorOverlay && it.width == sourceWidth && it.height == sourceHeight }
+        if (cursor != next) { cursor = next; cursorVersion++; rescheduleFrame() }
+    }
+    internal fun updateRemoteCursor(point: RemoteCursorGeometry.Point?) {
+        val handler = glHandler ?: return
+        if (!isRunning || (point != null && !settings.remoteCursorOverlay)) return
+        synchronized(cursorLock) {
+            pendingCursor = point
+            pendingCursorGeneration = sourceGeneration
+            if (!cursorPosted) {
+                cursorPosted = true
+                if (!handler.post(cursorRunnable)) cursorPosted = false
+            }
+        }
+    }
+    private fun clearCursorOnGl() {
+        if (cursor != null) { cursor = null; cursorVersion++ }
+        synchronized(cursorLock) { pendingCursor = null }
+    }
 
     private var programId: Int = 0
     private var aPositionHandle: Int = 0
@@ -87,6 +121,7 @@ class SunshineFrameDispatcher {
         val generation = ++sourceGeneration
         glHandler?.post {
             if (sourceGeneration != generation) return@post
+            clearCursorOnGl()
             sourceCadence.reset()
             cadenceGeneration = generation
             clientTargets.forEach { it.pacer.setFps(effectiveFps(it.requestedFps)) }
@@ -191,6 +226,7 @@ class SunshineFrameDispatcher {
     fun configure(updated: StreamingSettings) {
         settings = updated
         glHandler?.post {
+            if (!updated.remoteCursorOverlay) clearCursorOnGl()
             clientTargets.forEach { it.pacer.setFps(effectiveFps(it.requestedFps)) }
             rescheduleFrame()
         }
@@ -297,6 +333,7 @@ class SunshineFrameDispatcher {
                 val elapsedNs = System.nanoTime() - startNs
                 target.lastPresentationNs = timestamp
                 target.lastTextureVersion = textureVersion
+                target.lastCursorVersion = cursorVersion
                 synchronized(telemetryLock) {
                     target.telemetryFrames++
                     target.telemetryHandoffNs += elapsedNs
@@ -351,7 +388,7 @@ class SunshineFrameDispatcher {
 
     private fun nextSubmissionNs(target: ClientTarget): Long? {
         val deadline = FramePacer.nextSubmissionNs(target.pacer.nextFrameNs, target.lastPresentationNs,
-            target.lastTextureVersion == textureVersion, settings.repeatFrames, sourceIsVirtual) ?: return null
+            target.lastTextureVersion == textureVersion && target.lastCursorVersion == cursorVersion, settings.repeatFrames, sourceIsVirtual) ?: return null
         return if (target.threadId <= 0) deadline else maxOf(deadline, target.budget.nextAvailableNs(System.nanoTime()))
     }
 
@@ -379,6 +416,8 @@ class SunshineFrameDispatcher {
                 isRunning = true
                 hasDrawnAnyTexture = false
                 textureVersion = 0
+                clearCursorOnGl()
+                synchronized(cursorLock) { cursorPosted = false }
                 pendingTexture = false
                 wakeupPlan.reset()
                 progressMailbox.clear(true)
@@ -433,6 +472,7 @@ class SunshineFrameDispatcher {
                         wakeupPlan.consumed()
                         pendingTexture = false
                         hasDrawnAnyTexture = false
+                        clearCursorOnGl()
                         captureInput = replacement
                         sourceWidth = width
                         sourceHeight = height
@@ -588,6 +628,8 @@ class SunshineFrameDispatcher {
         handler?.removeCallbacks(framePumpRunnable)
         handler?.removeCallbacks(latchFrameRunnable)
         handler?.removeCallbacks(progressRunnable)
+        handler?.removeCallbacks(cursorRunnable)
+        synchronized(cursorLock) { cursorPosted = false; pendingCursor = null }
         progressMailbox.clear()
         handler?.post {
             if (glThread !== thread) return@post
@@ -598,6 +640,8 @@ class SunshineFrameDispatcher {
                 }
                 clientTargets.clear()
 
+                cursorRenderer.release()
+                clearCursorOnGl()
                 if (programId != 0) {
                     GLES20.glDeleteProgram(programId)
                     programId = 0
@@ -830,6 +874,9 @@ class SunshineFrameDispatcher {
             GLES20.glDisableVertexAttribArray(aPositionHandle)
             GLES20.glDisableVertexAttribArray(aTexCoordHandle)
 
+            if (settings.remoteCursorOverlay) cursor?.let { point ->
+                RemoteCursorGeometry.toTarget(point, sourceWidth, sourceHeight, targetW, targetH, turn)?.let { cursorRenderer.draw(it, targetW, targetH) }
+            }
             EGLExt.eglPresentationTimeANDROID(dpy, eglSurf, timestamp)
             val swapOk = EGL14.eglSwapBuffers(dpy, eglSurf)
             if (!swapOk) {
