@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   sync:
+    # Preview artifacts must never update the production manifest.
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
