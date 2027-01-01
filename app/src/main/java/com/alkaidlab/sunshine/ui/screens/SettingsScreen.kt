@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.alkaidlab.sunshine.data.EncoderCapability
+import com.alkaidlab.sunshine.service.HostMediaMuteStatus
 import com.alkaidlab.sunshine.ui.components.*
 import com.alkaidlab.sunshine.ui.theme.*
 import com.alkaidlab.sunshine.ui.viewmodel.SunshineViewModel
@@ -49,6 +50,11 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
     val saving by viewModel.configSaving.collectAsState()
     val saveError by viewModel.settingsSaveError.collectAsState()
     val startup by viewModel.serviceStartup.collectAsState()
+    val hostMute by viewModel.hostMediaMuteEnabled.collectAsState()
+    val hostMuteSaving by viewModel.hostMediaMuteSaving.collectAsState()
+    val hostMuteError by viewModel.hostMediaMuteSaveError.collectAsState()
+    val hostMuteStatus by viewModel.hostMediaMuteStatus.collectAsState()
+
     val startupSaving by viewModel.instantConnectSaving.collectAsState()
     val startupError by viewModel.instantConnectError.collectAsState()
     val captureStatus by viewModel.captureStartupStatus.collectAsState()
@@ -109,6 +115,23 @@ fun SettingsScreen(viewModel: SunshineViewModel, onOpenLogs: () -> Unit = {}, on
                     startup.keepAlive, !startupSaving && !startup.instantConnect) { viewModel.setServiceStartup(keepAlive = it) }
                 Text(tr("开机即连包含服务常驻。首次启用需完成后台录屏与悬浮窗授权；每次录屏都向系统申请新会话，新版 Android 或厂商系统可能仍需确认。小米等设备还需允许自启动及后台运行。远程操作仍需 Shizuku 可用。", "Start at boot also keeps the service running. Grant background screen capture and overlay permissions on first use. Android may require consent again for a new capture session. On Xiaomi and some other devices, allow autostart and background activity. Remote input still requires Shizuku."),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            } }
+            item { SectionCard(tr("音频", "Audio"), Icons.Default.VolumeOff) {
+                SettingSwitch(tr("串流时主机静音", "Mute host during streaming"),
+                    tr("主屏串流开始采集声音后静音本机媒体，最后一个连接断开时恢复。独立桌面不改变主屏媒体音量。手动取消静音将覆盖本次自动静音。",
+                        "Mute local media when main-display audio capture starts; restore after the last client leaves. Independent desktop does not change main-display media volume. Manually unmuting overrides automatic mute for this stream."),
+                    hostMute, !hostMuteSaving) { viewModel.setHostMediaMute(it) }
+                val note = when (hostMuteStatus) {
+                    HostMediaMuteStatus.IDLE -> null
+                    HostMediaMuteStatus.MUTED -> tr("本机媒体已静音", "Local media muted")
+                    HostMediaMuteStatus.ALREADY_MUTED -> tr("本机原已静音，不会修改", "Media was already silent; left unchanged")
+                    HostMediaMuteStatus.USER_OVERRIDE -> tr("已检测到手动取消静音，本次串流不再自动静音", "Manual unmute detected; automatic mute is suspended for this stream")
+                    HostMediaMuteStatus.ROUTE_CHANGED -> tr("检测到音频设备变化，为避免影响其他设备，未继续自动调整。请检查媒体音量。", "Audio output changed. No further automatic adjustment was made to avoid affecting another device. Check media volume.")
+                    HostMediaMuteStatus.UNAVAILABLE -> tr("当前系统或音频设备不支持自动静音，请手动调整。", "Automatic mute is unavailable on this system or audio device. Adjust media volume manually.")
+                    HostMediaMuteStatus.RESTORE_FAILED -> tr("未能确认媒体静音已恢复，请检查音量。", "Could not confirm media mute restoration. Check media volume.")
+                }
+                if (hostMuteError != null) Text(hostMuteError.orEmpty(), color = AccentRed)
+                if (note != null) Text(note, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
             } }
             if (saveError != null) item { SectionCard(tr("设置未保存", "Settings not saved"), Icons.Default.ErrorOutline) {
                 Text(saveError.orEmpty(), color = AccentRed, style = MaterialTheme.typography.bodyMedium)

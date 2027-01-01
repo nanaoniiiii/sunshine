@@ -152,6 +152,23 @@ class SunshineViewModel(application: Application) : AndroidViewModel(application
     val clients: StateFlow<List<ClientItem>> = _clients.asStateFlow()
 
     val runtimeSessions: StateFlow<List<RuntimeSession>> = runtime.activeSessionsFlow
+    val hostMediaMuteEnabled = runtime.hostMediaMuteEnabled
+    val hostMediaMuteStatus = runtime.hostMediaMuteStatus
+    private val _hostMediaMuteSaving = MutableStateFlow(false)
+    val hostMediaMuteSaving = _hostMediaMuteSaving.asStateFlow()
+    private val _hostMediaMuteSaveError = MutableStateFlow<String?>(null)
+    val hostMediaMuteSaveError = _hostMediaMuteSaveError.asStateFlow()
+    fun setHostMediaMute(enabled: Boolean) {
+        if (_hostMediaMuteSaving.value) return
+        _hostMediaMuteSaving.value = true
+        viewModelScope.launch {
+            try {
+                _hostMediaMuteSaveError.value = null
+                if (!withContext(Dispatchers.IO) { runtime.setHostMediaMute(enabled) })
+                    _hostMediaMuteSaveError.value = tr("无法保存，请重试", "Couldn't save the setting. Try again.")
+            } finally { _hostMediaMuteSaving.value = false }
+        }
+    }
     val fullscreenBusy = runtime.fullscreenBusy
     val streamDisplayMode = runtime.streamDisplayMode
     private val _serviceStartup = MutableStateFlow(com.alkaidlab.sunshine.service.ServiceStartupSettings.read(application))

@@ -60,6 +60,52 @@ class SunshineRuntimeManager private constructor() {
     private var virtualDisplay: VirtualDisplay? = null
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile var engineClient: SunshineEngineClient? = null
+    private val hostMediaMuteLock = Any()
+    private var hostMediaMutePort: AndroidHostMediaMutePort? = null
+    private var hostMediaMuteController: HostMediaMuteController? = null
+    private val _hostMediaMuteEnabled = MutableStateFlow(false)
+    val hostMediaMuteEnabled: StateFlow<Boolean> = _hostMediaMuteEnabled.asStateFlow()
+    private val _hostMediaMuteStatus = MutableStateFlow(HostMediaMuteStatus.IDLE)
+    val hostMediaMuteStatus: StateFlow<HostMediaMuteStatus> = _hostMediaMuteStatus.asStateFlow()
+    @Volatile private var primaryAudioReadyForMute = false
+    private val primaryAudioEpochAwaitingDelivery = java.util.concurrent.atomic.AtomicLong(-1L)
+
+    // Only sample while a mute may be owned. The poll observes hardware volume
+    // and route changes without changing or repeatedly asserting user volume.
+    private val hostMediaMuteCheck = object : Runnable {
+        override fun run() {
+            synchronized(this@SunshineRuntimeManager) { updateHostMediaMute() }
+        }
+    }
+
+    @Synchronized
+    fun setHostMediaMute(enabled: Boolean): Boolean {
+        val port = hostMediaMutePort ?: return false
+        if (!port.setEnabled(enabled)) return false
+        _hostMediaMuteEnabled.value = enabled
+        updateHostMediaMute()
+        return true
+    }
+
+    private fun updateHostMediaMute(): Unit = synchronized(hostMediaMuteLock) {
+        val enabled = _hostMediaMuteEnabled.value
+        val hasStreams = activeSessions.isNotEmpty()
+        val ready = primaryAudioReadyForMute && audioCapturing
+        val controller = hostMediaMuteController ?: return@synchronized
+        val status = controller.update(enabled, hasStreams, ready)
+        val previousStatus = _hostMediaMuteStatus.value
+        // Keep actionable restoration warnings visible until an explicit retry or
+        // next eligible stream instead of immediately hiding them on idle.
+        if (status != HostMediaMuteStatus.IDLE || enabled && hasStreams ||
+            previousStatus != HostMediaMuteStatus.RESTORE_FAILED && previousStatus != HostMediaMuteStatus.ROUTE_CHANGED) {
+            _hostMediaMuteStatus.value = status
+        }
+        captureHandler.removeCallbacks(hostMediaMuteCheck)
+        if (enabled && hasStreams && ready && controller.hasOwnedMute())
+            captureHandler.postDelayed(hostMediaMuteCheck, 350L)
+        Unit
+    }
+
     private val frameDispatcher = SunshineFrameDispatcher()
     private val captureHandler = Handler(Looper.getMainLooper())
     private val _virtualScreenState = MutableStateFlow(VirtualScreenState())
@@ -289,6 +335,16 @@ class SunshineRuntimeManager private constructor() {
 
     fun initialize(appContext: Context) {
         this.context = appContext.applicationContext
+        synchronized(hostMediaMuteLock) {
+            if (hostMediaMuteController == null) {
+                val port = AndroidHostMediaMutePort(appContext)
+                hostMediaMutePort = port
+                _hostMediaMuteEnabled.value = port.enabled()
+                hostMediaMuteController = HostMediaMuteController(port).also {
+                    _hostMediaMuteStatus.value = it.recover()
+                }
+            }
+        }
         _streamDisplayMode.value = StreamDisplayPreferences(appContext).read()
         if (captureDisplayManager == null) {
             captureDisplayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -1071,6 +1127,9 @@ class SunshineRuntimeManager private constructor() {
     fun onEngineDisconnected() {
         appSessionGuard?.clear()
         activeSessions.toList().forEach { onStreamStopped(it.videoThreadId) }
+        primaryAudioEpochAwaitingDelivery.set(-1L)
+        primaryAudioReadyForMute = false
+        updateHostMediaMute()
         pinPairing.clear()
         audioPacketFloats = 0
         audioBuffer = PcmAudioBuffer(audioBufferMs * 96)
@@ -1539,6 +1598,9 @@ class SunshineRuntimeManager private constructor() {
     }
 
     private fun pauseAudioCapture() = synchronized(audioCaptureLock) {
+        primaryAudioEpochAwaitingDelivery.set(-1L)
+        primaryAudioReadyForMute = false
+        updateHostMediaMute()
         audioCapturing = false
         ++audioCaptureEpoch
         val record = audioRecord
@@ -1634,7 +1696,8 @@ class SunshineRuntimeManager private constructor() {
     }
 
     // The Android playback loopback duplicates eligible app output independently of
-    // physical output routing/volume on AOSP. Never modify the device's media volume.
+    // physical output routing/volume on AOSP. The opt-in host mute changes only
+    // the media mute bit, never capture samples or a device volume index.
     @Synchronized
     private fun startAudioCapture(packetDuration: Int) {
         if (activeSessions.isEmpty()) return
@@ -1702,6 +1765,7 @@ class SunshineRuntimeManager private constructor() {
                 audioRecord = record
                 audioCaptureError = null
                 resumeAudioCapture(record)
+                primaryAudioEpochAwaitingDelivery.set(audioCaptureEpoch)
                 engineClient?.startAudio(samplesPerPacket)
                 SunshineLogManager.log("AUDIO", "Audio playback capture started: 48000Hz stereo PCM16 ($samplesPerPacket samples/pkt)")
             } catch (e: Exception) {
@@ -1724,6 +1788,21 @@ class SunshineRuntimeManager private constructor() {
         catch (_: InterruptedException) { Thread.currentThread().interrupt(); return floatArrayOf() }
         return if (audioCapturing && epoch == audioCaptureEpoch) {
             audioDeliveredFrames += samples.size / 2
+            // Acquire mute only after the encoder has actually pulled primary PCM,
+            // not merely because the recorder was created. Never run volume/route
+            // Binder calls on the real-time audio path.
+            if (samples.isNotEmpty() && primaryAudioEpochAwaitingDelivery.compareAndSet(epoch, -1L)) {
+                captureHandler.post {
+                    synchronized(this) {
+                        synchronized(audioCaptureLock) {
+                            if (audioCapturing && audioCaptureEpoch == epoch && audioVirtualDisplay < 0) {
+                                primaryAudioReadyForMute = true
+                                updateHostMediaMute()
+                            }
+                        }
+                    }
+                }
+            }
             samples
         } else floatArrayOf()
     }
